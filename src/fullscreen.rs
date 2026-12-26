@@ -5,17 +5,17 @@
 //! de la ventana en primer plano (detecta juegos en modo ventana sin bordes / borderless fullscreen).
 //! Solo cuenta lo que pasa en el monitor de la isla.
 
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::Shell::{
     SHAppBarMessage, SHQueryUserNotificationState, ABM_NEW, ABM_REMOVE, APPBARDATA,
-    QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible,
-    GWL_STYLE, WM_APP, WS_CAPTION,
+    GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, IsIconic,
+    IsWindowVisible, WindowFromPoint, GA_ROOT, GWL_STYLE, WM_APP, WS_CAPTION,
 };
 
 /// Mensaje con el que el Explorador nos avisa; `wparam` = tipo de aviso.
@@ -55,35 +55,7 @@ pub fn is_fullscreen(hwnd: HWND) -> bool {
         if fg.is_invalid() || fg == hwnd {
             return false;
         }
-        // El escritorio y la barra de tareas no cuentan (hacer clic en el escritorio también
-        // dispara el aviso del Explorador).
-        let mut class = [0u16; 64];
-        let len = GetClassNameW(fg, &mut class) as usize;
-        let class = String::from_utf16_lossy(&class[..len]);
-        if class == "WorkerW" || class == "Progman" || class == "Shell_TrayWnd" {
-            return false;
-        }
-        if !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
-            return false;
-        }
-        // Solo cuenta si es en el mismo monitor que la isla.
-        let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        if monitor != MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) {
-            return false;
-        }
-
-        // Juegos Direct3D en modo exclusivo y presentaciones. Es un estado de todo el sistema:
-        // por eso se mira después de saber que la ventana activa está en el monitor de la isla.
-        if let Ok(state) = SHQueryUserNotificationState() {
-            if state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE {
-                return true;
-            }
-        }
-
-        let mut window = RECT::default();
-        if GetWindowRect(fg, &mut window).is_err() {
-            return false;
-        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -91,8 +63,51 @@ pub fn is_fullscreen(hwnd: HWND) -> bool {
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
             return false;
         }
-        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
-        covers_monitor(&window, &info.rcMonitor, style)
+        let area = info.rcMonitor;
+        // Con la ventana activa en otro monitor se mira la que está a la vista en el de la isla:
+        // una película a pantalla completa sigue ahí aunque se haga clic en la otra pantalla.
+        let active_here = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == monitor;
+        let target = if active_here {
+            fg
+        } else {
+            let center = POINT {
+                x: (area.left + area.right) / 2,
+                y: (area.top + area.bottom) / 2,
+            };
+            GetAncestor(WindowFromPoint(center), GA_ROOT)
+        };
+        if target.is_invalid() || target == hwnd {
+            return false;
+        }
+        // El escritorio y la barra de tareas no cuentan (hacer clic en el escritorio también
+        // dispara el aviso del Explorador).
+        let mut class = [0u16; 64];
+        let len = GetClassNameW(target, &mut class) as usize;
+        let class = String::from_utf16_lossy(&class[..len]);
+        if class == "WorkerW" || class == "Progman" || class == "Shell_TrayWnd" {
+            return false;
+        }
+        if !IsWindowVisible(target).as_bool() || IsIconic(target).as_bool() {
+            return false;
+        }
+
+        // Juegos Direct3D en modo exclusivo. Es un estado de todo el sistema: por eso solo vale
+        // si la ventana activa está en el monitor de la isla. El modo presentación de Windows
+        // no basta por sí solo (con él activo, cualquier ventana normal escondía la isla): una
+        // presentación de verdad cubre el monitor y la detecta la comprobación de abajo.
+        if active_here
+            && SHQueryUserNotificationState()
+                .is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN)
+        {
+            return true;
+        }
+
+        let mut window = RECT::default();
+        if GetWindowRect(target, &mut window).is_err() {
+            return false;
+        }
+        let style = GetWindowLongW(target, GWL_STYLE) as u32;
+        covers_monitor(&window, &area, style)
     }
 }
 
