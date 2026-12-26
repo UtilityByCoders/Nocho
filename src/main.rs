@@ -3484,8 +3484,9 @@ fn show_island_menu(hwnd: HWND, outputs_only: bool) {
         if (app.visible || app.edge_strip()) && app.notice.is_none() {
             app_id = app.media.as_ref().map(|m| m.app_id.clone());
             default_name = app.audio_device.clone();
-            if outputs_only {
-                // Debajo del botón, alineado con su borde izquierdo.
+            if outputs_only && island::style() != crate::settings::IslandStyle::Bubble {
+                // Debajo del botón, alineado con su borde izquierdo. La burbuja no tiene ese
+                // botón: su menú de salidas se abre junto al cursor.
                 let bounds = island::backdrop_geometry(
                     app.surface.width as f32,
                     app.max_surface_height as f32,
@@ -3544,6 +3545,10 @@ fn open_island_menu(
     outputs_only: bool,
     anchor: Option<POINT>,
 ) {
+    // En la burbuja no hay botón de salida: el clic derecho lleva a ese menú.
+    let output_entry = !outputs_only
+        && app_id.is_some()
+        && island::style() == crate::settings::IslandStyle::Bubble;
     // Las salidas se consultan solo para su menú: el clic derecho ya no las muestra.
     let app_id = app_id.filter(|_| outputs_only);
     let (label, pids, outputs, unavailable) = if let Some(app_id) = app_id {
@@ -3584,11 +3589,13 @@ fn open_island_menu(
         water,
         outputs_only,
         anchor,
+        output_entry,
     }) else {
         return;
     };
     match choice {
         tray::IslandMenuChoice::Share => share_ui::open(hwnd),
+        tray::IslandMenuChoice::Outputs => show_island_menu(hwnd, true),
         tray::IslandMenuChoice::Water => {
             with_app(|app| app.drink());
         }
@@ -4077,12 +4084,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         NOTICE_UPDATE_MS,
                     );
                 } else if found.installer.is_some() {
-                    app.tray.notify(
+                    app.tray.notify_update(
                         &format!("Nocho {version} lista para instalar"),
                         "Haz clic aquí para actualizar. La isla se cierra y vuelve en unos segundos.",
                     );
                 } else {
-                    app.tray.notify(
+                    app.tray.notify_update(
                         &format!("Nocho {version} disponible"),
                         "Haz clic aquí para descargarla, o búscala en el menú del ícono.",
                     );
@@ -4111,7 +4118,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             let mut timer_status = None;
             let mut water_ml = 0;
             let mut menu_open = false;
+            let mut update_balloon = false;
             with_app(|app| {
+                if event == NIN_BALLOONUSERCLICK {
+                    update_balloon = app.tray.update_balloon_clicked();
+                }
                 pending = app.update.clone();
                 settings = Some(app.settings.clone());
                 timer_status = app.timer_status();
@@ -4120,7 +4131,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 menu_open = app.tray_menu_open;
             });
             if event == NIN_BALLOONUSERCLICK {
-                apply_update(pending.as_ref());
+                // Solo el globo que ofrecía la actualización la aplica: un clic en el del
+                // temporizador o el del agua no instala nada.
+                if update_balloon {
+                    apply_update(pending.as_ref());
+                }
             } else if (event == WM_RBUTTONUP || event == WM_CONTEXTMENU) && !menu_open {
                 let Some(settings) = settings else {
                     return LRESULT(0);
