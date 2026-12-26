@@ -53,7 +53,13 @@ impl Spring {
             remaining -= h;
         }
 
-        let settled = (self.target - self.value).abs() < 0.0005 && self.velocity.abs() < 0.005;
+        // La tolerancia crece con el tamaño del destino: un resorte que mueve píxeles de pantalla
+        // (cientos o miles) no puede acercarse a menos de unas milésimas, porque ahí se acaba
+        // la precisión de `f32`. Con un umbral fijo quedaba "moviéndose" para siempre y la isla
+        // se redibujaba sin parar.
+        let tolerance = 0.0005f32.max(self.target.abs() * f32::EPSILON * 16.0);
+        let settled =
+            (self.target - self.value).abs() < tolerance && self.velocity.abs() < tolerance * 10.0;
         if settled {
             self.value = self.target;
             self.velocity = 0.0;
@@ -80,5 +86,24 @@ mod tests {
         }
         assert!(lowest > -0.01, "rebota: llega a {lowest}");
         println!("se asienta en {t:.2} s");
+    }
+
+    /// El resorte que centra la isla trabaja en píxeles de pantalla: tiene que asentarse
+    /// también lejos del cero, en cualquier monitor.
+    #[test]
+    fn se_asienta_con_destinos_grandes() {
+        for center in [300.0f32, 725.0, 1045.0, 1567.0, 2645.0, 5000.0] {
+            for i in 0..200 {
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let mut s = Spring::new(center + side * (37.0 + i as f32 * 3.7), 220.0, 23.0);
+                s.set_target(center);
+                let mut frames = 0;
+                while s.step(1.0 / 60.0) {
+                    frames += 1;
+                    assert!(frames < 180, "no se asienta en {center} (caso {i})");
+                }
+                assert_eq!(s.value, center);
+            }
+        }
     }
 }

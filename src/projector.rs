@@ -340,7 +340,11 @@ impl Projector {
                         self.since = Instant::now() - std::time::Duration::from_secs(1);
                     }
                     self.offset = 0.0;
-                    let w = self.pill_width(&verse, frame.cover.is_some());
+                    let w = self.pill_width(
+                        &verse,
+                        frame.cover.is_some() && frame.playing,
+                        frame.playing,
+                    );
                     if appearing {
                         // Al aparecer ya tiene su tamaño: solo se desvanece.
                         self.width.reset(w);
@@ -352,7 +356,8 @@ impl Projector {
                 }
             } else if let Some(verse) = &self.verse {
                 // La carátula puede llegar después del verso: cambia el ancho.
-                let w = self.pill_width(verse, frame.cover.is_some());
+                let w =
+                    self.pill_width(verse, frame.cover.is_some() && frame.playing, frame.playing);
                 self.width.set_target(w);
             }
         }
@@ -423,12 +428,19 @@ impl Projector {
     }
 
     /// Espacio a la izquierda y a la derecha del texto (píxeles físicos).
-    fn sides(&self, cover: bool) -> (f32, f32) {
+    /// `bars`: suena música, así que a la derecha van las barras; sin ella (la cuenta del
+    /// temporizador con todo en silencio) el texto queda centrado, sin carátula ni barras.
+    fn sides(&self, cover: bool, bars: bool) -> (f32, f32) {
         let s = self.scale;
+        let right = if bars {
+            (10.0 + STATIC_BARS_W + 14.0) * s
+        } else {
+            PAD_X * s
+        };
         match crate::island::style() {
             IslandStyle::Card => (PAD_X * s, PAD_X * s),
-            _ if cover => ((8.0 + COVER + 10.0) * s, (10.0 + STATIC_BARS_W + 14.0) * s),
-            _ => (PAD_X * s, (10.0 + STATIC_BARS_W + 14.0) * s),
+            _ if cover => ((8.0 + COVER + 10.0) * s, right),
+            _ => (PAD_X * s, right),
         }
     }
 
@@ -443,9 +455,11 @@ impl Projector {
         }
     }
 
-    fn pill_width(&self, verse: &Verse, cover: bool) -> f32 {
-        let (left, right) = self.sides(cover);
-        (left + self.content_width(verse) + right).max(MIN_W * self.scale)
+    fn pill_width(&self, verse: &Verse, cover: bool, bars: bool) -> f32 {
+        let (left, right) = self.sides(cover, bars);
+        // Nunca más angosta que la forma de reposo a la que reemplaza.
+        let min = (MIN_W * self.scale).max(crate::island::edge_strip_width(self.scale));
+        (left + self.content_width(verse) + right).max(min)
     }
 
     fn draw(&mut self, fade: f32, frame: &Frame) {
@@ -490,8 +504,11 @@ impl Projector {
             false
         };
 
-        let cover = frame.cover.filter(|_| style != IslandStyle::Card);
-        let (left, right) = self.sides(cover.is_some());
+        // La carátula, el avance y las barras son de la música: sin nada sonando no van.
+        let cover = frame
+            .cover
+            .filter(|_| style != IslandStyle::Card && frame.playing);
+        let (left, right) = self.sides(cover.is_some(), frame.playing);
         // Lo que se ve del texto: entre la carátula y las barras.
         let area = (x + left, (w - left - right).max(0.0));
         // Un verso largo avanza para que lo cantado quede a la vista.
@@ -610,9 +627,11 @@ impl Projector {
                     };
                     draw_cover(pixmap, cover, cover_x, cy - side / 2.0, side, radius, 1.0);
                 }
-                let bars_x = x + w - (14.0 + STATIC_BARS_W) * s;
-                draw_static_bars(pixmap, bars_x, cy, s, frame.accent, frame.playing);
-                if let Some(p) = frame.progress {
+                if frame.playing {
+                    let bars_x = x + w - (14.0 + STATIC_BARS_W) * s;
+                    draw_static_bars(pixmap, bars_x, cy, s, frame.accent, true);
+                }
+                if let Some(p) = frame.progress.filter(|_| frame.playing) {
                     let p = p.clamp(0.0, 1.0);
                     if style == IslandStyle::Bubble && cover.is_some() {
                         // Un anillo alrededor de la carátula redonda.

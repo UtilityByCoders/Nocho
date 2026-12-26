@@ -12,7 +12,7 @@
 //! de arriba fundidas en él; la burbuja es una píldora negra flotante. En reposo, la tarjeta
 //! deja la línea del borde y los otros dos, una píldora con la carátula, el avance y las barras.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::settings::IslandStyle;
 
@@ -39,6 +39,28 @@ pub fn style() -> IslandStyle {
         .unwrap_or_default()
 }
 
+/// Nada suena: el notch y la burbuja descansan como la tarjeta, en la línea fina del borde.
+/// Lo fija `main` cada vez que cambia la música; así la píldora solo aparece mientras suena
+/// algo y, el resto del tiempo, no queda una forma negra a la vista.
+static QUIET: AtomicBool = AtomicBool::new(true);
+
+pub fn set_quiet(quiet: bool) {
+    QUIET.store(quiet, Ordering::Relaxed);
+}
+
+/// Diseño que manda en reposo: el elegido mientras suena música; si no, la línea de la tarjeta.
+fn rest_style() -> IslandStyle {
+    rest_style_of(style(), QUIET.load(Ordering::Relaxed))
+}
+
+fn rest_style_of(style: IslandStyle, quiet: bool) -> IslandStyle {
+    if quiet {
+        IslandStyle::Card
+    } else {
+        style
+    }
+}
+
 /// Píldora de reposo del notch y de la burbuja: (ancho, alto, radio), en píxeles lógicos.
 const NOTCH_REST: (f32, f32, f32) = (150.0, 26.0, 12.0);
 const BUBBLE_REST: (f32, f32, f32) = (150.0, 28.0, 14.0);
@@ -49,7 +71,7 @@ pub(crate) const NOTCH_EAR: (f32, f32) = (8.0, 14.0);
 
 /// Forma de reposo del diseño actual: (ancho, alto, radio).
 fn resting() -> (f32, f32, f32) {
-    match style() {
+    match rest_style() {
         IslandStyle::Card => RESTING,
         IslandStyle::Notch => NOTCH_REST,
         IslandStyle::Bubble => BUBBLE_REST,
@@ -58,10 +80,14 @@ fn resting() -> (f32, f32, f32) {
 
 /// Separación del borde superior en reposo y abierta.
 fn gaps() -> (f32, f32) {
+    let rest = if rest_style() == IslandStyle::Bubble {
+        BUBBLE_REST_GAP
+    } else {
+        0.0
+    };
     match style() {
-        IslandStyle::Card => (0.0, TOP_GAP),
-        IslandStyle::Notch => (0.0, 0.0),
-        IslandStyle::Bubble => (BUBBLE_REST_GAP, TOP_GAP),
+        IslandStyle::Card | IslandStyle::Bubble => (rest, TOP_GAP),
+        IslandStyle::Notch => (rest, 0.0),
     }
 }
 
@@ -297,7 +323,7 @@ pub fn draw_edge_strip(
     if ghost {
         let mut paint = Paint::default();
         paint.set_color_rgba8(0, 0, 0, 1);
-        let (x, y, w, h, r) = if style() == IslandStyle::Card {
+        let (x, y, w, h, r) = if rest_style() == IslandStyle::Card {
             let w = edge_strip_width(scale);
             let h = (EDGE_STRIP_H * scale).round().max(2.0);
             ((pixmap.width() as f32 - w) / 2.0, 0.0, w, h, h / 2.0)
@@ -307,7 +333,7 @@ pub fn draw_edge_strip(
         fill_rounded_rect(pixmap, &paint, x, y, w, h, r);
         return;
     }
-    if style() != IslandStyle::Card {
+    if rest_style() != IslandStyle::Card {
         draw_rest_pill(pixmap, scale, progress, accent, update, cover, playing);
         return;
     }
@@ -455,9 +481,20 @@ fn draw_rest_pill(
     if update {
         let [r, g, b] = UPDATE_COLOR;
         paint.set_color_rgba8(r, g, b, 255);
-        fill_circle(pixmap, &paint, x + w - pad, y + pad + 1.0 * s, 3.0 * s);
+        fill_circle(
+            pixmap,
+            &paint,
+            x + w - MARK_INSET * s,
+            y + MARK_INSET * s,
+            MARK_RADIUS * s,
+        );
     }
 }
+
+/// Marcas de batería baja y de actualización en la píldora: distancia de su centro a la esquina
+/// y radio. Caben dentro de la esquina redondeada de la burbuja sin tocar la carátula.
+const MARK_INSET: f32 = 7.0;
+const MARK_RADIUS: f32 = 2.5;
 
 /// Ancho lógico de las tres barras quietas de la píldora de reposo.
 pub(crate) const STATIC_BARS_W: f32 = 3.0 * 2.5 + 2.0 * 2.0;
@@ -711,15 +748,15 @@ pub fn draw_edge_battery_marker(pixmap: &mut Pixmap, scale: f32) {
     };
     let [r, g, b] = BATTERY_COLOR;
     paint.set_color_rgba8(r, g, b, 245);
-    if style() != IslandStyle::Card {
-        // En la píldora, un punto naranja en la esquina izquierda.
+    if rest_style() != IslandStyle::Card {
+        // En la píldora, un punto naranja en la esquina izquierda, dentro del contorno.
         let (x, y, _, _, _) = rest_pill(pixmap.width() as f32, scale);
         fill_circle(
             pixmap,
             &paint,
-            x + 5.0 * scale,
-            y + 6.0 * scale,
-            3.0 * scale,
+            x + MARK_INSET * scale,
+            y + MARK_INSET * scale,
+            MARK_RADIUS * scale,
         );
         return;
     }
@@ -1064,7 +1101,7 @@ pub fn bounds(
 
 /// Como `bounds`, para la línea del borde superior y sus indicadores.
 pub fn edge_strip_bounds(max_w: f32, scale: f32, _battery_low: bool) -> (f32, f32, f32, f32) {
-    if style() != IslandStyle::Card {
+    if rest_style() != IslandStyle::Card {
         let (x, y, w, h, _) = rest_pill(max_w, scale);
         let margin = (NOTCH_EAR.0 + 2.0) * scale;
         return (x - margin, 0.0, x + w + margin, y + h + 2.0 * scale);
@@ -2843,6 +2880,15 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Sin nada sonando, ningún diseño deja la píldora negra: todos descansan en la línea.
+    #[test]
+    fn sin_musica_todos_los_disenos_descansan_en_la_linea() {
+        for style in IslandStyle::ALL {
+            assert_eq!(rest_style_of(style, true), IslandStyle::Card);
+            assert_eq!(rest_style_of(style, false), style);
         }
     }
 

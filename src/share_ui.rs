@@ -904,11 +904,15 @@ fn save_inbox(messages: &VecDeque<PendingMessage>) -> std::io::Result<()> {
     std::fs::create_dir_all(directory)?;
     let temporary = path.with_extension("json.tmp");
     std::fs::write(&temporary, serde_json::to_vec(messages)?)?;
-    if path.exists() {
-        std::fs::remove_file(&path)?;
-    }
+    // `rename` reemplaza el archivo en un solo paso: borrar antes dejaba un instante sin
+    // bandeja, y un corte ahí la perdía.
     std::fs::rename(temporary, path)
 }
+
+/// Extensiones con las que se guarda una imagen recibida.
+const IMAGE_EXTENSIONS: [&str; 9] = [
+    "png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff", "heic",
+];
 
 fn stable_image(path: &std::path::Path, name: &str) -> std::io::Result<PathBuf> {
     let directory = inbox_path()
@@ -922,14 +926,11 @@ fn stable_image(path: &std::path::Path, name: &str) -> std::io::Result<PathBuf> 
     let extension = std::path::Path::new(name)
         .extension()
         .and_then(|extension| extension.to_str())
-        .filter(|extension| {
-            !extension.is_empty()
-                && extension.len() <= 10
-                && extension
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric())
-        })
-        .unwrap_or("img");
+        .map(str::to_ascii_lowercase)
+        // Solo extensiones de imagen: la elige quien envía, y con cualquier otra un archivo
+        // guardado desde la vista previa podía terminar siendo un programa.
+        .filter(|extension| IMAGE_EXTENSIONS.contains(&extension.as_str()))
+        .unwrap_or_else(|| "img".to_string());
     let destination = directory.join(format!("imagen-{stamp}.{extension}"));
     if std::fs::rename(path, &destination).is_err() {
         std::fs::copy(path, &destination)?;
@@ -1063,8 +1064,32 @@ pub fn open_received(hwnd: HWND) {
                 }
             }
             Err(error) => {
-                notify(&format!("No se pudo abrir el mensaje. {error}"));
-                break;
+                // Una imagen que no se puede mostrar (demasiado grande, dañada o sin códec) no
+                // debe quedar al frente tapando los mensajes que llegaron después: se guarda
+                // en Descargas y la bandeja sigue.
+                let PendingContent::Image { path } = &message.content else {
+                    notify(&format!("No se pudo abrir el mensaje. {error}"));
+                    break;
+                };
+                let saved = crate::share_preview::save_unopened_image(path);
+                remove_message_file(&message);
+                UI.with_borrow_mut(|ui| {
+                    ui.inbox.pop_front();
+                    if let Err(error) = save_inbox(&ui.inbox) {
+                        ui.status = format!("No se pudo actualizar la bandeja. {error}");
+                    }
+                });
+                notify(&match saved {
+                    Ok(path) => format!(
+                        "No se pudo mostrar la imagen de {}. Se guardó en Descargas como «{}».",
+                        message.sender,
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    Err(_) => format!(
+                        "No se pudo mostrar la imagen de {} y se descartó.",
+                        message.sender
+                    ),
+                });
             }
         }
     }
