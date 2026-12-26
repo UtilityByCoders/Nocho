@@ -164,7 +164,11 @@ impl Settings {
             Some(vk) => Some(Hotkey {
                 mods: read_dword(w!("HotkeyMods")).unwrap_or(0),
                 vk,
-            }),
+            })
+            // Un valor dañado (sin Ctrl, Alt ni Win) registraría una tecla suelta para todo
+            // Windows: se vuelve al atajo de siempre.
+            .filter(|h| hotkey::allowed(h.mods, h.vk))
+            .or(Some(hotkey::DEFAULT)),
         };
         // Antes había una sola opción de letra: quien la tenía activada conserva las dos.
         let lyrics = read_dword(w!("Lyrics")).is_some_and(|v| v != 0);
