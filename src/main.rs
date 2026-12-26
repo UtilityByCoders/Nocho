@@ -81,8 +81,8 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, HDROP, NIN_BALLOONUSERCLICK};
 use windows::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
     DispatchMessageW, EndDeferWindowPos, GetCursorPos, GetMessageW, KillTimer, LoadCursorW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, UpdateLayeredWindow, UpdateLayeredWindowIndirect, CS_DBLCLKS,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetCoalescableTimer, SetTimer, SetWindowPos,
+    ShowWindow, TranslateMessage, UpdateLayeredWindow, UpdateLayeredWindowIndirect, CS_DBLCLKS,
     DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVNODES_CHANGED, HWND_TOPMOST, IDC_ARROW,
     MA_NOACTIVATE, MB_ICONASTERISK, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, WM_APP,
@@ -116,6 +116,11 @@ const COLLAPSE_DELAY_MS: u32 = 800;
 const REVEAL_DELAY_MS: u32 = 3000;
 /// Comprobación periódica de pantalla completa (juegos y apps que no avisan por Explorer).
 const FULLSCREEN_TIMER: usize = 8;
+/// Sin pantalla completa ni avisos en espera, la comprobación baja a este ritmo y Windows la
+/// puede juntar con otros despertares (`FULLSCREEN_IDLE_SLACK_MS`): el aviso del Explorador
+/// sigue llegando al instante, esto solo cubre los casos en que no avisa.
+const FULLSCREEN_IDLE_MS: u32 = 2000;
+const FULLSCREEN_IDLE_SLACK_MS: u32 = 1000;
 const FULLSCREEN_CHECK_MS: u32 = 500;
 const NOTICE_CARD_TIMER: usize = 9;
 /// Muestra la batería al mantener el puntero sobre el icono, sin abrirla por un roce accidental.
@@ -616,6 +621,8 @@ struct App {
     battery_devices: Vec<battery::Device>,
     low_battery_devices: Vec<battery::Device>,
     battery_alerts: battery::Alerts,
+    /// Intervalo actual de `FULLSCREEN_TIMER`.
+    fullscreen_ms: u32,
     battery_pending: std::collections::VecDeque<battery::Device>,
     connections: battery::Connections,
     connection_pending: std::collections::VecDeque<battery::Device>,
@@ -721,6 +728,7 @@ impl App {
             battery_devices: Vec::new(),
             low_battery_devices: Vec::new(),
             battery_alerts: battery::Alerts::default(),
+            fullscreen_ms: FULLSCREEN_CHECK_MS,
             battery_pending: std::collections::VecDeque::new(),
             connections: battery::Connections::default(),
             connection_pending: std::collections::VecDeque::new(),
@@ -1890,6 +1898,29 @@ impl App {
         self.start_animation();
     }
 
+    /// Ajusta el ritmo de la comprobación periódica: rápida mientras hay pantalla completa (para
+    /// notar enseguida que terminó) o avisos esperando turno; lenta y agrupable en reposo.
+    fn pace_fullscreen_timer(&mut self) {
+        let busy = self.fullscreen
+            || self.notice.is_some()
+            || self.notice_card.is_some()
+            || !self.battery_pending.is_empty()
+            || !self.connection_pending.is_empty()
+            || self.audio_notice_pending.is_some()
+            || self.share_notice_pending.is_some();
+        let (ms, slack) = if busy {
+            (FULLSCREEN_CHECK_MS, 0)
+        } else {
+            (FULLSCREEN_IDLE_MS, FULLSCREEN_IDLE_SLACK_MS)
+        };
+        if ms != self.fullscreen_ms {
+            self.fullscreen_ms = ms;
+            unsafe {
+                SetCoalescableTimer(Some(self.hwnd), FULLSCREEN_TIMER, ms, None, slack);
+            }
+        }
+    }
+
     /// Comprueba activamente si hay una app o juego en pantalla completa.
     fn poll_fullscreen(&mut self) {
         if !self.settings.hide_fullscreen {
@@ -1909,6 +1940,7 @@ impl App {
             return;
         }
         self.fullscreen = fullscreen;
+        self.pace_fullscreen_timer();
         self.update_visibility();
         // Los juegos y videos a pantalla completa pueden dejar la isla debajo de otras ventanas
         // aunque siga marcada como "siempre encima"; al salir de ellos se vuelve a subir.
@@ -3962,6 +3994,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             with_app(|app| {
                 app.poll_fullscreen();
                 app.show_next_notice();
+                app.pace_fullscreen_timer();
             });
             LRESULT(0)
         }
@@ -4380,6 +4413,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         // El Explorador se reinició: la bandeja es nueva y hay que volver a poner el ícono.
         m if tray::is_taskbar_created(m) => {
             with_app(|app| app.tray.add());
+            // El registro para el aviso de pantalla completa también se perdió con el Explorador.
+            fullscreen::register(hwnd);
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
