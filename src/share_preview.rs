@@ -1330,7 +1330,16 @@ fn save_received(source: &Path) -> Result<PathBuf> {
     std::fs::copy(source, &destination).map_err(|error| {
         windows::core::Error::new(E_FAIL, format!("No se pudo guardar: {error}"))
     })?;
+    // Como los archivos recibidos: Windows sabe que vino de otro equipo y avisa al abrirlo.
+    let mut zone = destination.clone().into_os_string();
+    zone.push(":Zone.Identifier");
+    let _ = std::fs::write(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
     Ok(destination)
+}
+
+/// Guarda en Descargas una imagen recibida que no se pudo mostrar.
+pub fn save_unopened_image(source: &Path) -> Result<PathBuf> {
+    save_received(source)
 }
 
 fn open_path(owner: HWND, path: &Path) -> Result<()> {
