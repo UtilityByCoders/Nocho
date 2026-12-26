@@ -918,6 +918,7 @@ pub fn serve(
     let fullname = info.get_fullname().to_owned();
     daemon.0.register(info)?;
     event(ReceiveEvent::Ready(certificate_code(&certificate)));
+    let mut accept_failures = 0u32;
     while !cancelled(&cancel) && store.enabled() {
         if advertised_pairing != pairing.is_open() {
             advertised_pairing = pairing.is_open();
@@ -933,11 +934,15 @@ pub fn serve(
                 if !ip.is_private() && !ip.is_link_local() {
                     continue;
                 }
-                socket.set_nonblocking(false)?;
-                let mut stream = StreamOwned::new(
-                    ServerConnection::new(config.clone())?,
-                    Socket::new(socket, Duration::from_secs(3)),
-                );
+                // Un tropiezo con una conexión no apaga la recepción: se pasa a la siguiente.
+                if socket.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                let Ok(connection) = ServerConnection::new(config.clone()) else {
+                    continue;
+                };
+                let mut stream =
+                    StreamOwned::new(connection, Socket::new(socket, Duration::from_secs(3)));
                 let result = session(
                     &downloads,
                     &mut stream,
@@ -975,12 +980,27 @@ pub fn serve(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                if cancel.recv_timeout(Duration::from_millis(100)).is_ok() {
+                // Sin conexiones pendientes: cuatro despertares por segundo alcanzan para
+                // atender un envío sin que se note la espera.
+                if cancel.recv_timeout(Duration::from_millis(250)).is_ok() {
                     break;
                 }
             }
-            Err(error) => return Err(error.into()),
+            // Errores pasajeros de `accept` (el otro equipo cortó antes de terminar de
+            // conectarse, la red cambió): se espera un momento y se sigue escuchando. Solo se
+            // abandona si el fallo se repite sin parar.
+            Err(error) => {
+                accept_failures += 1;
+                if accept_failures > 50 {
+                    return Err(error.into());
+                }
+                if cancel.recv_timeout(Duration::from_millis(500)).is_ok() {
+                    break;
+                }
+                continue;
+            }
         }
+        accept_failures = 0;
     }
     if let Ok(status) = daemon.0.unregister(&fullname) {
         let _ = status.recv_timeout(Duration::from_millis(500));
@@ -1082,8 +1102,10 @@ fn save_offer(downloads: &Path, stream: &mut impl Read, offer: &Offer) -> Result
         let mut file = File::create_new(&path)?;
         let mut zone = path.into_os_string();
         zone.push(":Zone.Identifier");
-        // Conserva las comprobaciones de Windows al abrir archivos recibidos.
-        std::fs::write(zone, "[ZoneTransfer]\r\nZoneId=3\r\n")?;
+        // Conserva las comprobaciones de Windows al abrir archivos recibidos. En unidades que
+        // no admiten esta marca (exFAT, FAT32, algunas carpetas de red) el archivo se recibe
+        // igual: antes toda la transferencia fallaba.
+        let _ = std::fs::write(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
         copy_exact(&mut *stream, &mut file, entry.bytes)?;
         file.sync_all()?;
     }

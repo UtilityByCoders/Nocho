@@ -229,11 +229,13 @@ fn isla_con_desenfoque_sigue_ocultandose_y_recibiendo_clics() {
             app.set_lyrics(lyrics::Lyrics {
                 key: current_song.clone(),
                 lines: Vec::new(),
+                failed: false,
             });
             for i in 0..MAX_CACHED_LYRICS {
                 app.set_lyrics(lyrics::Lyrics {
                     key: format!("Canción {i}"),
                     lines: Vec::new(),
+                    failed: false,
                 });
             }
             assert_eq!(app.lyrics.len(), MAX_CACHED_LYRICS);
@@ -262,11 +264,8 @@ fn isla_con_desenfoque_sigue_ocultandose_y_recibiendo_clics() {
                 });
                 app.lyrics_spring.reset(1.0);
                 app.render();
-                assert!(if left {
-                    app.pos.x > compact
-                } else {
-                    app.pos.x < compact
-                });
+                // La letra alarga la isla sin ensancharla: no se corre hacia adentro.
+                assert_eq!(app.pos.x, compact);
                 windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut window).unwrap();
                 assert_eq!(window.left, app.pos.x);
                 app.spring.reset(0.0);

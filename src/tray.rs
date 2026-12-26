@@ -64,6 +64,7 @@ const CMD_TIMER_PILL: usize = 31;
 const CMD_WATER: usize = 32;
 const CMD_WATER_GLASS: usize = 33;
 const CMD_WATER_RESET: usize = 34;
+const CMD_OUTPUT_MENU: usize = 35;
 /// Las opciones de los submenús van numeradas a partir de estas bases.
 const CMD_MONITOR: usize = 200;
 const CMD_TIMER: usize = 300;
@@ -162,6 +163,9 @@ pub fn is_taskbar_created(msg: u32) -> bool {
 pub struct Tray {
     hwnd: HWND,
     icon: HICON,
+    /// El último globo mostrado ofrece instalar o descargar una actualización: solo un clic en
+    /// ese globo la aplica (los del temporizador o del agua no).
+    update_balloon: std::cell::Cell<bool>,
 }
 
 impl Tray {
@@ -175,7 +179,11 @@ impl Tray {
                 .or_else(|_| make_icon())
                 .or_else(|_| LoadIconW(None, IDI_APPLICATION))
                 .unwrap_or_default();
-            let tray = Self { hwnd, icon };
+            let tray = Self {
+                hwnd,
+                icon,
+                update_balloon: std::cell::Cell::new(false),
+            };
             tray.add();
             tray
         }
@@ -205,6 +213,22 @@ impl Tray {
 
     /// Globo de Windows junto al ícono (en Windows 10/11 aparece como notificación).
     pub fn notify(&self, title: &str, text: &str) {
+        self.update_balloon.set(false);
+        self.show_balloon(title, text);
+    }
+
+    /// Globo que ofrece una actualización: hacer clic en él la instala o la descarga.
+    pub fn notify_update(&self, title: &str, text: &str) {
+        self.update_balloon.set(true);
+        self.show_balloon(title, text);
+    }
+
+    /// El globo en el que se acaba de hacer clic era el de una actualización.
+    pub fn update_balloon_clicked(&self) -> bool {
+        self.update_balloon.replace(false)
+    }
+
+    fn show_balloon(&self, title: &str, text: &str) {
         let mut data = self.data();
         data.uFlags |= NIF_INFO;
         // Con el ícono de la app (el de la bandeja).
@@ -422,6 +446,10 @@ fn build_settings_items(state: &MenuState) -> Vec<Item> {
         min: 0,
         max: 40,
     });
+    if settings.island_style.opaque() {
+        // El notch y la burbuja son negros y opacos: ahí el desenfoque no se aplica.
+        blur = vec![Item::Label("Solo se aplica al diseño Tarjeta".to_string())];
+    }
     items.push(Item::Group {
         label: "Desenfoque del fondo".to_string(),
         items: blur,
@@ -670,6 +698,9 @@ where
     let result =
         crate::settings_ui::show(categories(&state), state.settings.island_color, |change| {
             let mut close = false;
+            // Con la ventana abierta la isla también cambia ajustes (arrastrarla, el botón de
+            // la letra, fijarla): se parte de los actuales para no pisarlos con una copia vieja.
+            crate::with_app(|app| state.settings = app.settings.clone());
             match change {
                 Change::Activate(id) => {
                     if let Some(cmd) = id_to_command(id, &state) {
@@ -703,6 +734,8 @@ where
 
 pub enum IslandMenuChoice {
     Share,
+    /// Abrir el menú de salidas de audio (la burbuja no tiene el botón de la salida).
+    Outputs,
     /// Anotar un vaso de agua.
     Water,
     Output(Option<usize>),
@@ -839,6 +872,9 @@ pub struct IslandMenu<'a> {
     pub outputs_only: bool,
     /// Dónde abrirlo (píxeles de pantalla); `None` = junto al cursor.
     pub anchor: Option<windows::Win32::Foundation::POINT>,
+    /// El clic derecho ofrece además elegir la salida de audio: en la burbuja, que no tiene el
+    /// botón de la salida, es la única forma de llegar a ese menú.
+    pub output_entry: bool,
 }
 
 /// Menús de la isla, con su estilo. El clic derecho muestra Compartir cerca, el vaso de agua,
@@ -855,6 +891,7 @@ pub fn show_island_menu(menu: IslandMenu) -> Option<IslandMenuChoice> {
         water,
         outputs_only,
         anchor,
+        output_entry,
     } = menu;
     if outputs_only {
         let items = output_items(app?, outputs, current, unavailable, default_name);
@@ -866,9 +903,10 @@ pub fn show_island_menu(menu: IslandMenu) -> Option<IslandMenuChoice> {
             _ => None,
         };
     }
-    let items = island_items(water, pinned_expanded, is_centered);
+    let items = island_items(water, pinned_expanded, is_centered, output_entry);
     match menu::show_island(items, anchor)? {
         CMD_SHARE => Some(IslandMenuChoice::Share),
+        CMD_OUTPUT_MENU => Some(IslandMenuChoice::Outputs),
         CMD_WATER_GLASS => Some(IslandMenuChoice::Water),
         CMD_PIN_EXPANDED => Some(IslandMenuChoice::TogglePinnedExpanded),
         CMD_CENTER => Some(IslandMenuChoice::Center),
@@ -877,7 +915,12 @@ pub fn show_island_menu(menu: IslandMenu) -> Option<IslandMenuChoice> {
 }
 
 /// Opciones del clic derecho sobre la isla.
-fn island_items(water: Option<&str>, pinned_expanded: bool, is_centered: bool) -> Vec<Item> {
+fn island_items(
+    water: Option<&str>,
+    pinned_expanded: bool,
+    is_centered: bool,
+    output_entry: bool,
+) -> Vec<Item> {
     use crate::island::NoticeIcon;
     let mut items = vec![Item::Choice {
         id: CMD_SHARE,
@@ -886,6 +929,15 @@ fn island_items(water: Option<&str>, pinned_expanded: bool, is_centered: bool) -
         checked: false,
         radio: false,
     }];
+    if output_entry {
+        items.push(Item::Choice {
+            id: CMD_OUTPUT_MENU,
+            label: "Salida de audio…".to_string(),
+            icon: NoticeIcon::Speaker,
+            checked: false,
+            radio: false,
+        });
+    }
     // Con los recordatorios de agua activados: anotar un vaso sin esperar el aviso.
     if let Some(label) = water {
         items.push(Item::Choice {
@@ -1277,7 +1329,12 @@ mod island_menu_tests {
             &dir.join("menu-salidas.bmp"),
         );
         crate::menu::capture_island(
-            island_items(Some("Anotar vaso de agua · 750 de 2000 ml"), true, true),
+            island_items(
+                Some("Anotar vaso de agua · 750 de 2000 ml"),
+                true,
+                true,
+                true,
+            ),
             &dir.join("menu-isla.bmp"),
         );
     }

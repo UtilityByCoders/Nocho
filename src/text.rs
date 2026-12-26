@@ -41,6 +41,9 @@ use crate::island::{LayoutAreas, TextArea};
 const SCROLL_SPEED: f32 = 30.0;
 /// Pausa en cada extremo, en segundos.
 const SCROLL_PAUSE: f32 = 1.5;
+/// Vueltas completas (ida y vuelta) que da un título que no cabe antes de quedarse quieto. Con
+/// la isla fijada abierta se desplazaba sin fin, redibujando decenas de veces por segundo.
+const SCROLL_ROUNDS: f32 = 3.0;
 
 /// Tamaño lógico de letra del título, del artista y de los tiempos del reproductor.
 const TITLE_SIZE: f32 = 15.5;
@@ -663,7 +666,8 @@ impl TextRenderer {
             self.drawn = Some((signature, zone));
         }
         self.blend_into(dib, width, zone);
-        still.map(|secs| {
+        // Quieto para siempre (ya dio sus vueltas): no hace falta ningún cuadro más.
+        still.filter(|secs| secs.is_finite()).map(|secs| {
             if secs <= 0.0 {
                 // Un cuadro por píxel físico de avance: igual de suave y sin cuadros repetidos.
                 let ms = 1000.0 / (SCROLL_SPEED * s);
@@ -1180,6 +1184,11 @@ fn draw_line(
 fn scroll_offset(overflow: f32, speed: f32, t: f32) -> (f32, f32) {
     let travel = overflow / speed;
     let cycle = 2.0 * (SCROLL_PAUSE + travel);
+    // Después de unas vueltas el título ya se leyó: queda quieto al principio y no pide más
+    // cuadros. Vuelve a recorrerse con otra canción o al pasar el puntero (`t` empieza de 0).
+    if t >= SCROLL_ROUNDS * cycle {
+        return (0.0, f32::INFINITY);
+    }
     let phase = t % cycle;
     if phase < SCROLL_PAUSE {
         (0.0, SCROLL_PAUSE - phase)
@@ -1346,5 +1355,17 @@ mod tests {
         let before = cache.len();
         cached_line(&dwrite, &format, &mut cache, false, "verso numero 199");
         assert_eq!(cache.len(), before);
+    }
+
+    /// Un título largo da sus vueltas y después descansa: no pide cuadros sin fin.
+    #[test]
+    fn el_titulo_largo_deja_de_desplazarse() {
+        let (overflow, speed) = (120.0, 30.0);
+        let cycle = 2.0 * (SCROLL_PAUSE + overflow / speed);
+        let (offset, still) = scroll_offset(overflow, speed, SCROLL_PAUSE + 1.0);
+        assert!(offset > 0.0 && still == 0.0);
+        let (offset, still) = scroll_offset(overflow, speed, SCROLL_ROUNDS * cycle + 0.1);
+        assert_eq!(offset, 0.0);
+        assert!(still.is_infinite());
     }
 }

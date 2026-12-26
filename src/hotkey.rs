@@ -140,8 +140,9 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
             if pressed(VK_LWIN) || pressed(VK_RWIN) {
                 mods |= MOD_WIN.0;
             }
-            // Solo Mayús no basta: escribiría letras mayúsculas en cualquier app.
-            if mods & (MOD_CONTROL.0 | MOD_ALT.0 | MOD_WIN.0) != 0 {
+            // Solo Mayús no basta: escribiría letras mayúsculas en cualquier app. Tampoco se
+            // aceptan combinaciones de uso diario (Ctrl + C, Alt + F4...): la espera sigue.
+            if allowed(mods, vk) {
                 CAPTURE_HWND.store(0, Ordering::SeqCst);
                 unsafe {
                     let _ = PostMessageW(
@@ -157,6 +158,30 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// La combinación sirve como atajo global: lleva Ctrl, Alt o Win, y no es una de las que
+/// Windows y las apps usan a diario. Registrar Ctrl + C o Ctrl + V como atajo los dejaría sin
+/// efecto en todo el sistema, y Alt + F4 o Alt + Tab dejarían de cerrar y cambiar ventanas.
+pub fn allowed(mods: u32, vk: u32) -> bool {
+    let (ctrl, alt, win) = (
+        mods & MOD_CONTROL.0 != 0,
+        mods & MOD_ALT.0 != 0,
+        mods & MOD_WIN.0 != 0,
+    );
+    if !(ctrl || alt || win) {
+        return false;
+    }
+    let letter_or_digit = matches!(vk, 0x30..=0x39 | 0x41..=0x5A);
+    // Ctrl (con o sin Mayús) más una letra o un número: copiar, pegar, guardar, deshacer...
+    if ctrl && !alt && !win && letter_or_digit {
+        return false;
+    }
+    // Alt + F4, Alt + Tab, Alt + Espacio y Alt + Esc son de Windows.
+    const VK_TAB: u32 = 0x09;
+    const VK_SPACE: u32 = 0x20;
+    const VK_F4: u32 = 0x73;
+    !(alt && !ctrl && !win && matches!(vk, VK_TAB | VK_SPACE | VK_F4))
 }
 
 fn is_modifier(vk: u32) -> bool {
@@ -180,7 +205,9 @@ fn is_modifier(vk: u32) -> bool {
 /// Nombre de una tecla: letras y números tal cual; el resto, como lo llama Windows
 /// ("Espacio", "F5", "Flecha arriba"...) en el idioma del teclado.
 fn key_name(vk: u32) -> String {
-    if let Some(c) = char::from_u32(vk).filter(|c| c.is_ascii_alphanumeric()) {
+    // Solo los códigos de 0 a 9 y de A a Z coinciden con su carácter. Los de las minúsculas
+    // son otra cosa (el teclado numérico y F1 a F11): Ctrl + Alt + F5 se mostraba como "t".
+    if let Some(c) = char::from_u32(vk).filter(|_| matches!(vk, 0x30..=0x39 | 0x41..=0x5A)) {
         return c.to_string();
     }
     unsafe {
@@ -211,5 +238,27 @@ mod tests {
             vk: b'7' as u32,
         };
         assert_eq!(h.name(), "Mayús + Win + 7");
+    }
+
+    /// F5 comparte código con la "t" minúscula: no debe mostrarse como una letra.
+    #[test]
+    fn las_teclas_de_funcion_no_se_muestran_como_letras() {
+        let f5 = Hotkey {
+            mods: MOD_CONTROL.0 | MOD_ALT.0,
+            vk: 0x74,
+        };
+        assert_ne!(f5.name(), "Ctrl + Alt + t");
+    }
+
+    #[test]
+    fn rechaza_combinaciones_de_uso_diario() {
+        assert!(allowed(DEFAULT.mods, DEFAULT.vk));
+        assert!(allowed(MOD_CONTROL.0, 0x74)); // Ctrl + F5
+        assert!(allowed(MOD_WIN.0 | MOD_SHIFT.0, b'7' as u32));
+        assert!(!allowed(MOD_CONTROL.0, b'C' as u32));
+        assert!(!allowed(MOD_CONTROL.0 | MOD_SHIFT.0, b'V' as u32));
+        assert!(!allowed(MOD_ALT.0, 0x73)); // Alt + F4
+        assert!(!allowed(MOD_SHIFT.0, b'A' as u32));
+        assert!(!allowed(0, b'A' as u32));
     }
 }

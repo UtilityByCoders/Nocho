@@ -81,8 +81,8 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, HDROP, NIN_BALLOONUSERCLICK};
 use windows::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
     DispatchMessageW, EndDeferWindowPos, GetCursorPos, GetMessageW, KillTimer, LoadCursorW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, UpdateLayeredWindow, UpdateLayeredWindowIndirect, CS_DBLCLKS,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetCoalescableTimer, SetTimer, SetWindowPos,
+    ShowWindow, TranslateMessage, UpdateLayeredWindow, UpdateLayeredWindowIndirect, CS_DBLCLKS,
     DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVNODES_CHANGED, HWND_TOPMOST, IDC_ARROW,
     MA_NOACTIVATE, MB_ICONASTERISK, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, WM_APP,
@@ -115,7 +115,14 @@ const COLLAPSE_DELAY_MS: u32 = 800;
 /// Espera al abrir con el atajo sin el puntero sobre los controles.
 const REVEAL_DELAY_MS: u32 = 3000;
 /// Comprobación periódica de pantalla completa (juegos y apps que no avisan por Explorer).
+/// Espera antes de volver a pedir una letra que no se pudo consultar.
+const LYRICS_RETRY: Duration = Duration::from_secs(30);
 const FULLSCREEN_TIMER: usize = 8;
+/// Sin pantalla completa ni avisos en espera, la comprobación baja a este ritmo y Windows la
+/// puede juntar con otros despertares (`FULLSCREEN_IDLE_SLACK_MS`): el aviso del Explorador
+/// sigue llegando al instante, esto solo cubre los casos en que no avisa.
+const FULLSCREEN_IDLE_MS: u32 = 2000;
+const FULLSCREEN_IDLE_SLACK_MS: u32 = 1000;
 const FULLSCREEN_CHECK_MS: u32 = 500;
 const NOTICE_CARD_TIMER: usize = 9;
 /// Muestra la batería al mantener el puntero sobre el icono, sin abrirla por un roce accidental.
@@ -380,7 +387,20 @@ fn main() -> Result<()> {
         }
         // Si otra app ya usa el atajo, simplemente no hay atajo.
         with_app(|app| {
-            hotkey::register(hwnd, app.settings.hotkey);
+            if !hotkey::register(hwnd, app.settings.hotkey) {
+                // Otra app ya lo usa: se avisa, en vez de mostrar en Configuración un atajo
+                // que no hace nada.
+                let name = app.settings.hotkey.map(|h| h.name()).unwrap_or_default();
+                app.show_notice(
+                    Notice {
+                        icon: NoticeIcon::Failed,
+                        color: RED,
+                    },
+                    &format!("{name} ya lo usa otra app"),
+                    "Elige otro atajo en Configuración",
+                    NOTICE_UPDATE_MS,
+                );
+            }
         });
         // Arrastrar y soltar de OLE avisa antes de soltar; si no se puede, al menos se suelta.
         if !drop_target::register(hwnd) {
@@ -616,6 +636,8 @@ struct App {
     battery_devices: Vec<battery::Device>,
     low_battery_devices: Vec<battery::Device>,
     battery_alerts: battery::Alerts,
+    /// Intervalo actual de `FULLSCREEN_TIMER`.
+    fullscreen_ms: u32,
     battery_pending: std::collections::VecDeque<battery::Device>,
     connections: battery::Connections,
     connection_pending: std::collections::VecDeque<battery::Device>,
@@ -640,6 +662,8 @@ struct App {
     lyrics_order: std::collections::VecDeque<String>,
     /// Canciones cuya letra se está pidiendo ahora.
     lyrics_pending: HashSet<String>,
+    /// Canción cuya letra no se pudo consultar y desde cuándo se puede volver a pedir.
+    lyrics_retry: Option<(String, Instant)>,
     /// Carrusel de la letra en la isla expandida.
     lyric_slide: Option<LyricSlide>,
     /// Proyector de la letra bajo la isla. Se crea la primera vez que hay un verso que mostrar
@@ -721,6 +745,7 @@ impl App {
             battery_devices: Vec::new(),
             low_battery_devices: Vec::new(),
             battery_alerts: battery::Alerts::default(),
+            fullscreen_ms: FULLSCREEN_CHECK_MS,
             battery_pending: std::collections::VecDeque::new(),
             connections: battery::Connections::default(),
             connection_pending: std::collections::VecDeque::new(),
@@ -737,6 +762,7 @@ impl App {
             lyrics: HashMap::new(),
             lyrics_order: std::collections::VecDeque::new(),
             lyrics_pending: HashSet::new(),
+            lyrics_retry: None,
             lyric_slide: None,
             projector: None,
             backdrop: backdrop::LazyBackdrop::default(),
@@ -795,6 +821,15 @@ impl App {
         if self.lyrics.contains_key(&key) || self.lyrics_pending.contains(&key) {
             return;
         }
+        // Tras una consulta fallida se espera un poco: sin red, cada evento de la música
+        // lanzaría otra.
+        if self
+            .lyrics_retry
+            .as_ref()
+            .is_some_and(|(failed, at)| *failed == key && Instant::now() < *at)
+        {
+            return;
+        }
         self.lyrics_pending.insert(key);
         lyrics::fetch(
             self.hwnd,
@@ -808,6 +843,12 @@ impl App {
     /// Llegó la letra de una canción (o la respuesta de que no hay).
     fn set_lyrics(&mut self, found: lyrics::Lyrics) {
         self.lyrics_pending.remove(&found.key);
+        if found.failed {
+            // No se guarda como "sin letra": se vuelve a pedir cuando haya red.
+            self.lyrics_retry = Some((found.key, Instant::now() + LYRICS_RETRY));
+            self.redraw();
+            return;
+        }
         let displayed = self
             .media
             .as_ref()
@@ -1400,6 +1441,8 @@ impl App {
 
     /// Anota un vaso y muestra cuánto se lleva; al llegar a la meta, lo celebra.
     fn drink(&mut self) {
+        // El próximo recordatorio cuenta desde este vaso, no desde el aviso anterior.
+        self.sync_water_timer();
         let goal = self.settings.water_goal_ml;
         let reached = self.water.add_glass(goal);
         let progress = self.water.progress(goal);
@@ -1890,6 +1933,29 @@ impl App {
         self.start_animation();
     }
 
+    /// Ajusta el ritmo de la comprobación periódica: rápida mientras hay pantalla completa (para
+    /// notar enseguida que terminó) o avisos esperando turno; lenta y agrupable en reposo.
+    fn pace_fullscreen_timer(&mut self) {
+        let busy = self.fullscreen
+            || self.notice.is_some()
+            || self.notice_card.is_some()
+            || !self.battery_pending.is_empty()
+            || !self.connection_pending.is_empty()
+            || self.audio_notice_pending.is_some()
+            || self.share_notice_pending.is_some();
+        let (ms, slack) = if busy {
+            (FULLSCREEN_CHECK_MS, 0)
+        } else {
+            (FULLSCREEN_IDLE_MS, FULLSCREEN_IDLE_SLACK_MS)
+        };
+        if ms != self.fullscreen_ms {
+            self.fullscreen_ms = ms;
+            unsafe {
+                SetCoalescableTimer(Some(self.hwnd), FULLSCREEN_TIMER, ms, None, slack);
+            }
+        }
+    }
+
     /// Comprueba activamente si hay una app o juego en pantalla completa.
     fn poll_fullscreen(&mut self) {
         if !self.settings.hide_fullscreen {
@@ -1909,6 +1975,7 @@ impl App {
             return;
         }
         self.fullscreen = fullscreen;
+        self.pace_fullscreen_timer();
         self.update_visibility();
         // Los juegos y videos a pantalla completa pueden dejar la isla debajo de otras ventanas
         // aunque siga marcada como "siempre encima"; al salir de ellos se vuelve a subir.
@@ -2250,6 +2317,8 @@ impl App {
             self.scroll_start = Instant::now();
         }
         self.media = media;
+        // Sin nada sonando, el notch y la burbuja descansan en la línea fina.
+        island::set_quiet(!self.media.as_ref().is_some_and(|m| m.playing));
         self.request_lyrics();
         self.sync_lyrics_expansion();
         self.update_visibility();
@@ -3450,8 +3519,9 @@ fn show_island_menu(hwnd: HWND, outputs_only: bool) {
         if (app.visible || app.edge_strip()) && app.notice.is_none() {
             app_id = app.media.as_ref().map(|m| m.app_id.clone());
             default_name = app.audio_device.clone();
-            if outputs_only {
-                // Debajo del botón, alineado con su borde izquierdo.
+            if outputs_only && island::style() != crate::settings::IslandStyle::Bubble {
+                // Debajo del botón, alineado con su borde izquierdo. La burbuja no tiene ese
+                // botón: su menú de salidas se abre junto al cursor.
                 let bounds = island::backdrop_geometry(
                     app.surface.width as f32,
                     app.max_surface_height as f32,
@@ -3510,6 +3580,10 @@ fn open_island_menu(
     outputs_only: bool,
     anchor: Option<POINT>,
 ) {
+    // En la burbuja no hay botón de salida: el clic derecho lleva a ese menú.
+    let output_entry = !outputs_only
+        && app_id.is_some()
+        && island::style() == crate::settings::IslandStyle::Bubble;
     // Las salidas se consultan solo para su menú: el clic derecho ya no las muestra.
     let app_id = app_id.filter(|_| outputs_only);
     let (label, pids, outputs, unavailable) = if let Some(app_id) = app_id {
@@ -3550,11 +3624,13 @@ fn open_island_menu(
         water,
         outputs_only,
         anchor,
+        output_entry,
     }) else {
         return;
     };
     match choice {
         tray::IslandMenuChoice::Share => share_ui::open(hwnd),
+        tray::IslandMenuChoice::Outputs => show_island_menu(hwnd, true),
         tray::IslandMenuChoice::Water => {
             with_app(|app| app.drink());
         }
@@ -3960,6 +4036,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             with_app(|app| {
                 app.poll_fullscreen();
                 app.show_next_notice();
+                app.pace_fullscreen_timer();
             });
             LRESULT(0)
         }
@@ -4042,12 +4119,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         NOTICE_UPDATE_MS,
                     );
                 } else if found.installer.is_some() {
-                    app.tray.notify(
+                    app.tray.notify_update(
                         &format!("Nocho {version} lista para instalar"),
                         "Haz clic aquí para actualizar. La isla se cierra y vuelve en unos segundos.",
                     );
                 } else {
-                    app.tray.notify(
+                    app.tray.notify_update(
                         &format!("Nocho {version} disponible"),
                         "Haz clic aquí para descargarla, o búscala en el menú del ícono.",
                     );
@@ -4076,7 +4153,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             let mut timer_status = None;
             let mut water_ml = 0;
             let mut menu_open = false;
+            let mut update_balloon = false;
             with_app(|app| {
+                if event == NIN_BALLOONUSERCLICK {
+                    update_balloon = app.tray.update_balloon_clicked();
+                }
                 pending = app.update.clone();
                 settings = Some(app.settings.clone());
                 timer_status = app.timer_status();
@@ -4085,7 +4166,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 menu_open = app.tray_menu_open;
             });
             if event == NIN_BALLOONUSERCLICK {
-                apply_update(pending.as_ref());
+                // Solo el globo que ofrecía la actualización la aplica: un clic en el del
+                // temporizador o el del agua no instala nada.
+                if update_balloon {
+                    apply_update(pending.as_ref());
+                }
             } else if (event == WM_RBUTTONUP || event == WM_CONTEXTMENU) && !menu_open {
                 let Some(settings) = settings else {
                     return LRESULT(0);
@@ -4378,6 +4463,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         // El Explorador se reinició: la bandeja es nueva y hay que volver a poner el ícono.
         m if tray::is_taskbar_created(m) => {
             with_app(|app| app.tray.add());
+            // El registro para el aviso de pantalla completa también se perdió con el Explorador.
+            fullscreen::register(hwnd);
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -4600,6 +4687,7 @@ mod tests {
             assert!(app.settings.lyrics_island);
             app.set_lyrics(lyrics::Lyrics {
                 key,
+                failed: false,
                 lines: vec![lyrics::Verse {
                     start: 0.0,
                     text: "Letra disponible".into(),
@@ -5388,6 +5476,7 @@ mod tests {
             // En reposo, con una carátula lisa del color de las barras.
             let mut cover = tiny_skia::Pixmap::new(64, 64).unwrap();
             cover.fill(tiny_skia::Color::from_rgba8(217, 130, 91, 255));
+            island::set_quiet(false);
             let mut surface = Surface::new(w, h).unwrap();
             surface.clear(surface.full());
             island::draw_edge_strip(
@@ -5402,6 +5491,37 @@ mod tests {
             );
             surface.copy_to_dib();
             save(&mut surface, &format!("{prefix}-reposo"));
+            // Sin nada sonando: en pausa y sin música, con las marcas de batería y actualización.
+            island::set_quiet(true);
+            let mut surface = Surface::new(w, h).unwrap();
+            surface.clear(surface.full());
+            island::draw_edge_strip(
+                &mut surface.pixmap,
+                scale,
+                Some(0.41),
+                [240, 160, 112],
+                false,
+                Some(&cover),
+                false,
+                false,
+            );
+            surface.copy_to_dib();
+            save(&mut surface, &format!("{prefix}-reposo-pausa"));
+            let mut surface = Surface::new(w, h).unwrap();
+            surface.clear(surface.full());
+            island::draw_edge_strip(
+                &mut surface.pixmap,
+                scale,
+                None,
+                [128, 132, 142],
+                true,
+                None,
+                false,
+                false,
+            );
+            island::draw_edge_battery_marker(&mut surface.pixmap, scale);
+            surface.copy_to_dib();
+            save(&mut surface, &format!("{prefix}-reposo-sin-musica"));
         }
         island::set_style(crate::settings::IslandStyle::Card);
     }

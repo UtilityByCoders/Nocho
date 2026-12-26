@@ -253,7 +253,8 @@ jobs:
   # Publica la versión de Cargo.toml si todavía no tiene release. Solo en main y solo si la
   # compilación terminó bien.
   release:
-    needs: build
+    # No se publica una versión con vulnerabilidades conocidas en sus dependencias.
+    needs: [build, dependencias]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
