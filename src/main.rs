@@ -115,6 +115,8 @@ const COLLAPSE_DELAY_MS: u32 = 800;
 /// Espera al abrir con el atajo sin el puntero sobre los controles.
 const REVEAL_DELAY_MS: u32 = 3000;
 /// Comprobación periódica de pantalla completa (juegos y apps que no avisan por Explorer).
+/// Espera antes de volver a pedir una letra que no se pudo consultar.
+const LYRICS_RETRY: Duration = Duration::from_secs(30);
 const FULLSCREEN_TIMER: usize = 8;
 /// Sin pantalla completa ni avisos en espera, la comprobación baja a este ritmo y Windows la
 /// puede juntar con otros despertares (`FULLSCREEN_IDLE_SLACK_MS`): el aviso del Explorador
@@ -385,7 +387,20 @@ fn main() -> Result<()> {
         }
         // Si otra app ya usa el atajo, simplemente no hay atajo.
         with_app(|app| {
-            hotkey::register(hwnd, app.settings.hotkey);
+            if !hotkey::register(hwnd, app.settings.hotkey) {
+                // Otra app ya lo usa: se avisa, en vez de mostrar en Configuración un atajo
+                // que no hace nada.
+                let name = app.settings.hotkey.map(|h| h.name()).unwrap_or_default();
+                app.show_notice(
+                    Notice {
+                        icon: NoticeIcon::Failed,
+                        color: RED,
+                    },
+                    &format!("{name} ya lo usa otra app"),
+                    "Elige otro atajo en Configuración",
+                    NOTICE_UPDATE_MS,
+                );
+            }
         });
         // Arrastrar y soltar de OLE avisa antes de soltar; si no se puede, al menos se suelta.
         if !drop_target::register(hwnd) {
@@ -647,6 +662,8 @@ struct App {
     lyrics_order: std::collections::VecDeque<String>,
     /// Canciones cuya letra se está pidiendo ahora.
     lyrics_pending: HashSet<String>,
+    /// Canción cuya letra no se pudo consultar y desde cuándo se puede volver a pedir.
+    lyrics_retry: Option<(String, Instant)>,
     /// Carrusel de la letra en la isla expandida.
     lyric_slide: Option<LyricSlide>,
     /// Proyector de la letra bajo la isla. Se crea la primera vez que hay un verso que mostrar
@@ -745,6 +762,7 @@ impl App {
             lyrics: HashMap::new(),
             lyrics_order: std::collections::VecDeque::new(),
             lyrics_pending: HashSet::new(),
+            lyrics_retry: None,
             lyric_slide: None,
             projector: None,
             backdrop: backdrop::LazyBackdrop::default(),
@@ -803,6 +821,15 @@ impl App {
         if self.lyrics.contains_key(&key) || self.lyrics_pending.contains(&key) {
             return;
         }
+        // Tras una consulta fallida se espera un poco: sin red, cada evento de la música
+        // lanzaría otra.
+        if self
+            .lyrics_retry
+            .as_ref()
+            .is_some_and(|(failed, at)| *failed == key && Instant::now() < *at)
+        {
+            return;
+        }
         self.lyrics_pending.insert(key);
         lyrics::fetch(
             self.hwnd,
@@ -816,6 +843,12 @@ impl App {
     /// Llegó la letra de una canción (o la respuesta de que no hay).
     fn set_lyrics(&mut self, found: lyrics::Lyrics) {
         self.lyrics_pending.remove(&found.key);
+        if found.failed {
+            // No se guarda como "sin letra": se vuelve a pedir cuando haya red.
+            self.lyrics_retry = Some((found.key, Instant::now() + LYRICS_RETRY));
+            self.redraw();
+            return;
+        }
         let displayed = self
             .media
             .as_ref()
@@ -1408,6 +1441,8 @@ impl App {
 
     /// Anota un vaso y muestra cuánto se lleva; al llegar a la meta, lo celebra.
     fn drink(&mut self) {
+        // El próximo recordatorio cuenta desde este vaso, no desde el aviso anterior.
+        self.sync_water_timer();
         let goal = self.settings.water_goal_ml;
         let reached = self.water.add_glass(goal);
         let progress = self.water.progress(goal);
@@ -4652,6 +4687,7 @@ mod tests {
             assert!(app.settings.lyrics_island);
             app.set_lyrics(lyrics::Lyrics {
                 key,
+                failed: false,
                 lines: vec![lyrics::Verse {
                     start: 0.0,
                     text: "Letra disponible".into(),

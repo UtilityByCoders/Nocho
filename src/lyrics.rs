@@ -49,6 +49,9 @@ pub struct Lyrics {
     /// La canción a la que pertenece (ver `key`).
     pub key: String,
     pub lines: Vec<Verse>,
+    /// No se pudo consultar (sin red, o el servicio no respondió): no significa que la canción
+    /// no tenga letra, así que no se recuerda y se vuelve a pedir más tarde.
+    pub failed: bool,
 }
 
 /// Un verso: segundo en que empieza y su texto.
@@ -70,12 +73,14 @@ pub fn key(title: &str, artist: &str) -> String {
 pub fn fetch(hwnd: HWND, title: String, artist: String, album: String, duration: Option<f32>) {
     let hwnd = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let lines = download(&title, &artist, &album, duration)
-            .map(|lrc| parse_lrc(&lrc))
-            .unwrap_or_default();
+        let (lines, failed) = match download(&title, &artist, &album, duration) {
+            Ok(lrc) => (lrc.map(|lrc| parse_lrc(&lrc)).unwrap_or_default(), false),
+            Err(Unreachable) => (Vec::new(), true),
+        };
         let result = Box::into_raw(Box::new(Lyrics {
             key: key(&title, &artist),
             lines,
+            failed,
         }));
         unsafe {
             if PostMessageW(
@@ -334,7 +339,13 @@ fn is_syllabic(c: char) -> bool {
 
 /// Texto LRC de la canción. Primero la búsqueda exacta (título, artista, álbum y duración);
 /// si no hay, la búsqueda general por título y artista.
-fn download(title: &str, artist: &str, album: &str, duration: Option<f32>) -> Option<String> {
+/// `Ok(None)`: el servicio respondió y no tiene letra sincronizada. `Err`: no respondió.
+fn download(
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration: Option<f32>,
+) -> Result<Option<String>, Unreachable> {
     if let Some(d) = duration {
         let path = format!(
             "/api/get?track_name={}&artist_name={}&album_name={}&duration={}",
@@ -344,7 +355,7 @@ fn download(title: &str, artist: &str, album: &str, duration: Option<f32>) -> Op
             d.round() as u32
         );
         if let Some(lrc) = get_json(&path).and_then(|json| synced(&json)) {
-            return Some(lrc);
+            return Ok(Some(lrc));
         }
     }
     let path = format!(
@@ -352,8 +363,17 @@ fn download(title: &str, artist: &str, album: &str, duration: Option<f32>) -> Op
         encode(title),
         encode(artist)
     );
-    get_json(&path).and_then(|json| synced(&json))
+    // La búsqueda responde siempre (con una lista vacía si no hay nada): sin respuesta, es que
+    // no se pudo llegar al servicio.
+    match get_json(&path) {
+        Some(json) => Ok(synced(&json)),
+        None => Err(Unreachable),
+    }
 }
+
+/// No se pudo consultar lrclib.net.
+#[derive(Debug)]
+struct Unreachable;
 
 fn get_json(path: &str) -> Option<String> {
     String::from_utf8(update::get(HOST, path)?).ok()
@@ -656,6 +676,7 @@ mod tests {
             "A Night at the Opera",
             Some(355.0),
         )
+        .expect("sin respuesta")
         .expect("sin letra");
         let lines = parse_lrc(&lrc);
         println!("{} versos, primero: {:?}", lines.len(), lines.first());
