@@ -2250,6 +2250,8 @@ impl App {
             self.scroll_start = Instant::now();
         }
         self.media = media;
+        // Sin nada sonando, el notch y la burbuja descansan en la línea fina.
+        island::set_quiet(!self.media.as_ref().is_some_and(|m| m.playing));
         self.request_lyrics();
         self.sync_lyrics_expansion();
         self.update_visibility();
@@ -5388,6 +5390,7 @@ mod tests {
             // En reposo, con una carátula lisa del color de las barras.
             let mut cover = tiny_skia::Pixmap::new(64, 64).unwrap();
             cover.fill(tiny_skia::Color::from_rgba8(217, 130, 91, 255));
+            island::set_quiet(false);
             let mut surface = Surface::new(w, h).unwrap();
             surface.clear(surface.full());
             island::draw_edge_strip(
@@ -5402,6 +5405,37 @@ mod tests {
             );
             surface.copy_to_dib();
             save(&mut surface, &format!("{prefix}-reposo"));
+            // Sin nada sonando: en pausa y sin música, con las marcas de batería y actualización.
+            island::set_quiet(true);
+            let mut surface = Surface::new(w, h).unwrap();
+            surface.clear(surface.full());
+            island::draw_edge_strip(
+                &mut surface.pixmap,
+                scale,
+                Some(0.41),
+                [240, 160, 112],
+                false,
+                Some(&cover),
+                false,
+                false,
+            );
+            surface.copy_to_dib();
+            save(&mut surface, &format!("{prefix}-reposo-pausa"));
+            let mut surface = Surface::new(w, h).unwrap();
+            surface.clear(surface.full());
+            island::draw_edge_strip(
+                &mut surface.pixmap,
+                scale,
+                None,
+                [128, 132, 142],
+                true,
+                None,
+                false,
+                false,
+            );
+            island::draw_edge_battery_marker(&mut surface.pixmap, scale);
+            surface.copy_to_dib();
+            save(&mut surface, &format!("{prefix}-reposo-sin-musica"));
         }
         island::set_style(crate::settings::IslandStyle::Card);
     }
