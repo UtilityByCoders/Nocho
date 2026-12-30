@@ -179,6 +179,7 @@ pub struct TextRenderer {
     time: IDWriteTextFormat,
     lyric_current: IDWriteTextFormat,
     lyric_secondary: IDWriteTextFormat,
+    lyric_tall: IDWriteTextFormat,
     label_lines: Vec<Option<Line>>,
     label_styles: Vec<LabelStyle>,
     title_line: Option<Line>,
@@ -189,6 +190,8 @@ pub struct TextRenderer {
     seek_line: Option<Line>,
     /// Versos del carrusel ya maquetados, en negrita (`true`) o normal; los más viejos primero.
     lyric_cache: Vec<(bool, Line)>,
+    /// Lo mismo para los versos grandes de la tarjeta de la letra.
+    tall_cache: Vec<(bool, Line)>,
     scale: f32,
 }
 
@@ -209,6 +212,7 @@ impl TextRenderer {
             let time = make_format(&dwrite, DWRITE_FONT_WEIGHT_REGULAR, TIME_SIZE * scale)?;
             let lyric_current = make_carousel_format(&dwrite, scale, true)?;
             let lyric_secondary = make_carousel_format(&dwrite, scale, false)?;
+            let lyric_tall = make_tall_format(&dwrite, scale)?;
 
             let label_formats = label_formats(&dwrite, scale)?;
             Ok(Self {
@@ -223,9 +227,11 @@ impl TextRenderer {
                 time,
                 lyric_current,
                 lyric_secondary,
+                lyric_tall,
                 time_lines: [None, None],
                 seek_line: None,
                 lyric_cache: Vec::with_capacity(LYRIC_CACHE),
+                tall_cache: Vec::new(),
                 label_lines: (0..capacity).map(|_| None).collect(),
                 label_styles: vec![LabelStyle::Body; capacity],
                 title_line: None,
@@ -240,7 +246,14 @@ impl TextRenderer {
         if scale == self.scale {
             return;
         }
-        if let (Ok(title), Ok(subtitle), Ok(time), Ok(lyric_current), Ok(lyric_secondary)) = (
+        if let (
+            Ok(title),
+            Ok(subtitle),
+            Ok(time),
+            Ok(lyric_current),
+            Ok(lyric_secondary),
+            Ok(lyric_tall),
+        ) = (
             make_format(
                 &self.dwrite,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -254,12 +267,14 @@ impl TextRenderer {
             make_format(&self.dwrite, DWRITE_FONT_WEIGHT_REGULAR, TIME_SIZE * scale),
             make_carousel_format(&self.dwrite, scale, true),
             make_carousel_format(&self.dwrite, scale, false),
+            make_tall_format(&self.dwrite, scale),
         ) {
             self.title = title;
             self.subtitle = subtitle;
             self.time = time;
             self.lyric_current = lyric_current;
             self.lyric_secondary = lyric_secondary;
+            self.lyric_tall = lyric_tall;
             if let Ok(formats) = label_formats(&self.dwrite, scale) {
                 self.label_formats = formats;
             }
@@ -269,6 +284,7 @@ impl TextRenderer {
             self.time_lines = [None, None];
             self.seek_line = None;
             self.lyric_cache.clear();
+            self.tall_cache.clear();
             self.drawn = None;
             self.scale = scale;
         }
@@ -340,8 +356,12 @@ impl TextRenderer {
         // Mismos textos en el mismo lugar que el cuadro anterior (se movió la barra, un botón,
         // las barras de audio...): la imagen ya los tiene, solo se vuelven a mezclar.
         let signature = signature(areas, title, subtitle);
+        let fade = areas.lyrics.as_ref().filter(|l| l.tall).map(|l| {
+            let (top, bottom) = (l.cy - l.half_height, l.cy + l.half_height);
+            (top, bottom, self.scale)
+        });
         if self.drawn == Some((signature, zone)) {
-            self.blend_into(dib, width, zone);
+            self.blend_into(dib, width, zone, fade);
             return None;
         }
         self.drawn = None;
@@ -352,6 +372,12 @@ impl TextRenderer {
             ..Matrix3x2::identity()
         };
         let s = self.scale;
+        // Sobre el fondo de color de las tarjetas teñidas, el gris de siempre se lee poco.
+        let secondary = if crate::island::style().tinted() {
+            (0.84, 0.84, 0.86)
+        } else {
+            (0.65, 0.65, 0.68)
+        };
         let title_line = line_for(&self.dwrite, &self.title, &mut self.title_line, title);
         let subtitle_line = line_for(
             &self.dwrite,
@@ -459,7 +485,7 @@ impl TextRenderer {
                     &areas.text,
                     areas.text.cy + 2.0 * s,
                     19.0 * s,
-                    (0.65, 0.65, 0.68),
+                    secondary,
                     s,
                     t,
                 ));
@@ -481,6 +507,15 @@ impl TextRenderer {
                     false,
                     (0.92, 0.92, 0.92, time.alpha),
                 );
+                // En las tarjetas teñidas termina donde termina la barra.
+                let indent = line_for(
+                    &self.dwrite,
+                    &self.time,
+                    &mut self.time_lines[1],
+                    &time.remaining,
+                )
+                .filter(|_| crate::island::style().tinted())
+                .map_or(0.0, |line| (44.0 * s - line.width).max(0.0));
                 draw_simple_text(
                     target,
                     &self.dwrite,
@@ -488,12 +523,12 @@ impl TextRenderer {
                     brush,
                     &mut self.time_lines[1],
                     &time.remaining,
-                    time.rem_x,
+                    time.rem_x + indent,
                     time.y,
                     44.0 * s,
                     16.0 * s,
                     false,
-                    (0.65, 0.65, 0.68, time.alpha),
+                    (secondary.0, secondary.1, secondary.2, time.alpha),
                 );
             }
 
@@ -514,7 +549,18 @@ impl TextRenderer {
                     };
                     target.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
 
-                    if let Some(status) = &lyrics.status {
+                    if lyrics.tall && lyrics.status.is_none() {
+                        draw_tall_lyrics(
+                            target,
+                            brush,
+                            &transform,
+                            &self.dwrite,
+                            &self.lyric_tall,
+                            &mut self.tall_cache,
+                            lyrics,
+                            s,
+                        );
+                    } else if let Some(status) = &lyrics.status {
                         if let Some(line) = cached_line(
                             &self.dwrite,
                             &self.lyric_secondary,
@@ -665,7 +711,7 @@ impl TextRenderer {
         if still.is_none() {
             self.drawn = Some((signature, zone));
         }
-        self.blend_into(dib, width, zone);
+        self.blend_into(dib, width, zone, fade);
         // Quieto para siempre (ya dio sus vueltas): no hace falta ningún cuadro más.
         still.filter(|secs| secs.is_finite()).map(|secs| {
             if secs <= 0.0 {
@@ -701,7 +747,15 @@ impl TextRenderer {
 
     /// Mezcla el texto dibujado en `zone` sobre el DIB: texto encima de lo que hay (ambos con
     /// alfa premultiplicado). Donde no hay texto (alfa 0) el DIB queda igual.
-    fn blend_into(&self, dib: &mut [u8], width: u32, (x0, y0, x1, y1): (u32, u32, u32, u32)) {
+    /// `fade` = (borde superior, borde inferior, escala) de los versos grandes, que se desvanecen
+    /// hacia los dos bordes. En esas filas no hay otros textos.
+    fn blend_into(
+        &self,
+        dib: &mut [u8],
+        width: u32,
+        (x0, y0, x1, y1): (u32, u32, u32, u32),
+        fade: Option<(f32, f32, f32)>,
+    ) {
         let Some(canvas) = &self.canvas else { return };
         let rect = WICRect {
             X: 0,
@@ -727,19 +781,21 @@ impl TextRenderer {
                 let s = &src[row * stride as usize..][..row_bytes];
                 let at = (y0 as usize + row) * dib_stride + x0 as usize * 4;
                 let d = &mut dib[at..at + row_bytes];
+                let strength = fade.map_or(256, |fade| tall_fade(y0 as f32 + row as f32, fade));
                 for (d, s) in d
                     .as_chunks_mut::<4>()
                     .0
                     .iter_mut()
                     .zip(s.as_chunks::<4>().0)
                 {
-                    let a = s[3] as u32;
+                    let a = s[3] as u32 * strength / 256;
                     if a == 0 {
                         continue;
                     }
                     let keep = 255 - a;
                     for c in 0..4 {
-                        d[c] = (s[c] as u32 + (d[c] as u32 * keep + 127) / 255) as u8;
+                        d[c] =
+                            (s[c] as u32 * strength / 256 + (d[c] as u32 * keep + 127) / 255) as u8;
                     }
                 }
             }
@@ -769,6 +825,7 @@ fn signature(areas: &LayoutAreas, title: &str, subtitle: &str) -> u64 {
             l.shift,
             l.alpha,
             l.sung.unwrap_or(-1.0),
+            f32::from(u8::from(l.tall)),
         ]
         .into_iter()
         .for_each(&mut f);
@@ -936,6 +993,136 @@ fn make_carousel_format(
         )?;
     }
     Ok(format)
+}
+
+/// Versos grandes de la tarjeta de la letra: tamaño lógico, separación entre versos, distancia
+/// del borde superior al que se canta (deja ver el final del anterior) y cuánto se desvanecen
+/// arriba y abajo.
+const TALL_SIZE: f32 = 19.0;
+const TALL_GAP: f32 = 14.0;
+const TALL_ANCHOR: f32 = 38.0;
+const TALL_FADE: (f32, f32) = (34.0, 64.0);
+/// Opacidad de un verso según su distancia al que se canta: -1, 0, 1, 2 y 3.
+const TALL_ALPHA: [f32; 5] = [0.30, 1.0, 0.42, 0.36, 0.30];
+/// Lo que falta cantar del verso actual: más claro que los siguientes.
+const TALL_UNSUNG: f32 = 0.55;
+
+fn make_tall_format(dwrite: &IDWriteFactory, scale: f32) -> Result<IDWriteTextFormat> {
+    let size = TALL_SIZE * scale;
+    let format = make_format_wrapped(dwrite, DWRITE_FONT_WEIGHT_BOLD, size, true)?;
+    unsafe {
+        format.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, size * 1.24, size)?;
+    }
+    Ok(format)
+}
+
+/// Opacidad de un verso grande a `pos` versos del que se canta, con decimales mientras sube.
+fn tall_alpha(pos: f32) -> f32 {
+    let p = (pos + 1.0).clamp(0.0, (TALL_ALPHA.len() - 1) as f32);
+    let i = (p as usize).min(TALL_ALPHA.len() - 2);
+    TALL_ALPHA[i] + (TALL_ALPHA[i + 1] - TALL_ALPHA[i]) * (p - i as f32)
+}
+
+/// Fuerza (0 a 256) de la fila `y` del texto: se desvanece hacia los bordes de la columna de
+/// versos grandes; fuera de ella, entera.
+fn tall_fade(y: f32, (top, bottom, scale): (f32, f32, f32)) -> u32 {
+    if y < top || y >= bottom {
+        return 256;
+    }
+    let up = (y - top) / (TALL_FADE.0 * scale);
+    let down = (bottom - y) / (TALL_FADE.1 * scale);
+    (up.min(down).clamp(0.0, 1.0) * 256.0) as u32
+}
+
+/// Cuánto subió la columna: el borde superior del verso que está en el lugar del que se canta.
+/// `tops` = (distancia al que se canta, borde superior) de cada verso, en orden; `shift` como en
+/// `LyricsInfo`, con lo que entre dos versos se interpola según el alto de cada uno.
+fn tall_scroll(tops: &[(i32, f32)], shift: f32) -> f32 {
+    let (Some(first), Some(last)) = (tops.first(), tops.last()) else {
+        return 0.0;
+    };
+    let at = (-shift).clamp(first.0 as f32, last.0 as f32);
+    let top = |offset: i32| {
+        tops.iter()
+            .find(|(o, _)| *o == offset)
+            .map_or(last.1, |(_, top)| *top)
+    };
+    let (from, to) = (top(at.floor() as i32), top(at.ceil() as i32));
+    from + (to - from) * (at - at.floor())
+}
+
+/// Letra de la tarjeta Letra: versos grandes, alineados a la izquierda y con los renglones que
+/// necesiten, que suben cuando empieza el siguiente.
+#[allow(clippy::too_many_arguments)]
+fn draw_tall_lyrics(
+    target: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    transform: &Matrix3x2,
+    dwrite: &IDWriteFactory,
+    format: &IDWriteTextFormat,
+    cache: &mut Vec<(bool, Line)>,
+    lyrics: &crate::island::LyricsArea,
+    s: f32,
+) {
+    // Primero los altos: dónde va cada verso depende de los anteriores.
+    let mut tops = Vec::with_capacity(lyrics.lines.len());
+    let mut heights = Vec::with_capacity(lyrics.lines.len());
+    let mut y = 0.0;
+    for (offset, text) in &lyrics.lines {
+        let mut height = TALL_SIZE * 1.24 * s;
+        if !text.is_empty() {
+            if let Some(line) = cached_line(dwrite, format, cache, true, text) {
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                unsafe {
+                    if line.layout.GetMaxWidth() != lyrics.w {
+                        let _ = line.layout.SetMaxWidth(lyrics.w);
+                    }
+                    if line.layout.GetMetrics(&mut metrics).is_ok() {
+                        height = metrics.height;
+                    }
+                }
+            }
+        }
+        tops.push((*offset, y));
+        heights.push(height);
+        y += height + TALL_GAP * s;
+    }
+    let (top, bottom) = (
+        lyrics.cy - lyrics.half_height,
+        lyrics.cy + lyrics.half_height,
+    );
+    let origin = top + TALL_ANCHOR * s - tall_scroll(&tops, lyrics.shift);
+    for (((offset, text), (_, y)), height) in lyrics.lines.iter().zip(&tops).zip(&heights) {
+        let y = origin + y;
+        if y >= bottom || y + height <= top {
+            continue;
+        }
+        let pos = *offset as f32 + lyrics.shift;
+        let alpha = tall_alpha(pos);
+        if text.is_empty() {
+            draw_note(target, brush, (lyrics.x, y), 1.3 * s, lyrics.alpha * alpha);
+            continue;
+        }
+        // Al llegar a su lugar, lo que falta cantar baja a su opacidad: así no parpadea.
+        let near = (1.0 - pos.abs()).clamp(0.0, 1.0);
+        let sung = lyrics.sung.filter(|_| *offset == 0);
+        let base = match sung {
+            Some(_) => alpha + (TALL_UNSUNG - alpha) * near,
+            None => alpha,
+        };
+        if let Some(line) = cached_line(dwrite, format, cache, true, text) {
+            draw_lyric(
+                target,
+                brush,
+                transform,
+                line,
+                (lyrics.x, y, lyrics.w, *height),
+                1.0,
+                (1.0, 1.0, 1.0, lyrics.alpha * base),
+                sung.map(|p| (p, lyrics.alpha * alpha)),
+            );
+        }
+    }
 }
 
 /// Verso maquetado en negrita o normal. Al subir el carrusel los textos solo cambian de lugar,
@@ -1258,6 +1445,31 @@ mod tests {
     }
 
     #[test]
+    fn la_letra_grande_sube_segun_el_alto_de_cada_verso() {
+        // El anterior ocupa dos renglones: hay que subir más para dejarlo atrás.
+        let tops = [(-1, 0.0), (0, 60.0), (1, 90.0)];
+        assert_eq!(tall_scroll(&tops, 0.0), 60.0);
+        assert_eq!(tall_scroll(&tops, 1.0), 0.0);
+        assert_eq!(tall_scroll(&tops, 0.5), 30.0);
+        assert_eq!(tall_scroll(&tops, -0.5), 75.0);
+        // Más allá de los versos que hay, se queda en el último.
+        assert_eq!(tall_scroll(&tops, 3.0), 0.0);
+        assert_eq!(tall_scroll(&[], 1.0), 0.0);
+        assert_eq!(tall_alpha(0.0), 1.0);
+        assert!(tall_alpha(0.5) < 1.0 && tall_alpha(0.5) > tall_alpha(1.0));
+    }
+
+    #[test]
+    fn la_letra_grande_se_desvanece_en_los_bordes() {
+        let column = (100.0, 300.0, 1.0);
+        assert_eq!(tall_fade(50.0, column), 256);
+        assert_eq!(tall_fade(100.0, column), 0);
+        assert_eq!(tall_fade(180.0, column), 256);
+        assert!(tall_fade(290.0, column) < 64);
+        assert_eq!(tall_fade(300.0, column), 256);
+    }
+
+    #[test]
     fn un_verso_largo_no_invade_el_renglon_siguiente() {
         use crate::island::LyricsArea;
         use windows::Win32::System::Com::{
@@ -1288,6 +1500,7 @@ mod tests {
                 sung: Some(12.0),
                 status: None,
                 alpha: 1.0,
+                tall: false,
             }),
             seek: None,
         };

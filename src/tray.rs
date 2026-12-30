@@ -420,19 +420,24 @@ fn build_settings_items(state: &MenuState) -> Vec<Item> {
         "Activar desenfoque",
         settings.translucent,
     )];
+    let mut styles: Vec<Item> = crate::settings::IslandStyle::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &style)| {
+            action(
+                CMD_ISLAND_STYLE + i,
+                style.name(),
+                settings.island_style == style,
+            )
+        })
+        .collect();
+    // La letra se pide a internet: se dice antes de elegir el diseño que la activa.
+    styles.push(Item::Label(
+        "Letra activa la búsqueda en lrclib.net".to_string(),
+    ));
     items.push(Item::Group {
         label: format!("Diseño de la isla: {}", settings.island_style.name()),
-        items: crate::settings::IslandStyle::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, &style)| {
-                action(
-                    CMD_ISLAND_STYLE + i,
-                    style.name(),
-                    settings.island_style == style,
-                )
-            })
-            .collect(),
+        items: styles,
     });
     items.push(action(
         CMD_ISLAND_COLOR,
@@ -448,7 +453,9 @@ fn build_settings_items(state: &MenuState) -> Vec<Item> {
     });
     if settings.island_style.opaque() {
         // El notch y la burbuja son negros y opacos: ahí el desenfoque no se aplica.
-        blur = vec![Item::Label("Solo se aplica al diseño Tarjeta".to_string())];
+        blur = vec![Item::Label(
+            "El notch y la burbuja son siempre negros".to_string(),
+        )];
     }
     items.push(Item::Group {
         label: "Desenfoque del fondo".to_string(),
@@ -1250,7 +1257,7 @@ mod settings_tests {
                     Some(Command::ToggleLyricsProjector) => state.settings.lyrics_projector ^= true,
                     Some(Command::ToggleLyricsVoice) => state.settings.lyrics_voice ^= true,
                     Some(Command::BlurRadius(value)) => state.settings.blur_radius = value,
-                    Some(Command::IslandStyle(style)) => state.settings.island_style = style,
+                    Some(Command::IslandStyle(style)) => state.settings.choose_style(style),
                     Some(Command::Timer(minutes)) => {
                         state.timer = Some(format!("Temporizador · quedan {minutes}:00"))
                     }

@@ -161,6 +161,12 @@ fn bubble() -> bool {
     island::style() == crate::settings::IslandStyle::Bubble
 }
 
+/// El reproductor de las tarjetas teñidas (Mini, Portada y Letra): sin pestañas; de la cabecera
+/// solo queda el botón de la salida de audio, donde lo pone cada diseño.
+fn plain_player(layout: &Layout) -> bool {
+    island::style().tinted() && layout.page == Page::Music && !layout.empty_music
+}
+
 /// Ancho lógico de la isla abierta en el diseño actual.
 fn width() -> f32 {
     island::width()
@@ -254,6 +260,9 @@ fn header_right(layout: &Layout) -> f32 {
 
 /// Botón de la salida de audio, en la cabecera de la música.
 fn output_rect(layout: &Layout) -> [f32; 4] {
+    if let Some(rect) = island::tinted_output().filter(|_| plain_player(layout)) {
+        return rect;
+    }
     let right = header_right(layout);
     let [tx, _, tw, _] = tabs_rect(layout.page);
     let left = tx + tw + 10.0;
@@ -317,6 +326,13 @@ fn zone_buttons(layout: &Layout) -> Vec<(Hit, [f32; 4])> {
 }
 
 fn regions(height: f32, layout: &Layout) -> Vec<(Hit, [f32; 4])> {
+    if plain_player(layout) {
+        return layout
+            .output
+            .then(|| (Hit::Output, output_rect(layout)))
+            .into_iter()
+            .collect();
+    }
     let mut regions: Vec<(Hit, [f32; 4])> = Page::ALL
         .iter()
         .map(|&tab| (Hit::Tab(tab), tab_rect(layout.page, tab, height)))
@@ -699,6 +715,13 @@ pub fn draw(
     };
     let hover = |hit: Hit| hovered == Some(hit);
 
+    if plain_player(layout) {
+        if layout.output {
+            draw_plain_output(&mut c, view, height, hover(Hit::Output));
+        }
+        return c.labels;
+    }
+
     // Control segmentado: la pestaña activa con relleno y su nombre. En la burbuja son las
     // páginas de abajo, sin fondo, y arriba va el nombre de la página.
     let bubble = bubble();
@@ -780,6 +803,26 @@ pub fn draw(
         Page::Timer => draw_timer(&mut c, view, accent, hovered),
     }
     c.labels
+}
+
+/// Salida de audio en las tarjetas teñidas: un círculo con el ícono o, si hay lugar, una píldora
+/// con el nombre. Espera a que la tarjeta crezca hasta ella.
+fn draw_plain_output(c: &mut Canvas, view: &View, height: f32, hovered: bool) {
+    let rect @ [x, y, w, h] = output_rect(&view.layout);
+    c.alpha *= ((height - y - h) / 10.0).clamp(0.0, 1.0);
+    c.fill(WHITE, if hovered { 52.0 } else { 28.0 }, rect, h / 2.0);
+    if w > h {
+        c.icon(NoticeIcon::Audio, WHITE, x + 16.0, y + h / 2.0, 0.58);
+        c.label(
+            view.output,
+            [x + 28.0, y + (h - 17.0) / 2.0, w - 38.0, 17.0],
+            LabelStyle::Body,
+            1.0,
+            true,
+        );
+    } else {
+        c.icon(NoticeIcon::Audio, WHITE, x + w / 2.0, y + h / 2.0, 0.66);
+    }
 }
 
 /// Atajos de la música sin nada sonando. La burbuja es más angosta y ya tiene el temporizador

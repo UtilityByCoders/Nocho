@@ -437,7 +437,7 @@ impl Projector {
         } else {
             PAD_X * s
         };
-        match crate::island::style() {
+        match crate::island::style().resting() {
             IslandStyle::Card => (PAD_X * s, PAD_X * s),
             _ if cover => ((8.0 + COVER + 10.0) * s, right),
             _ => (PAD_X * s, right),
@@ -464,7 +464,8 @@ impl Projector {
 
     fn draw(&mut self, fade: f32, frame: &Frame) {
         let s = self.scale;
-        let style = crate::island::style();
+        // Las tarjetas teñidas descansan en la línea, como la tarjeta.
+        let style = crate::island::style().resting();
         let (sw, sh) = (self.surface.width as f32, self.surface.height as f32);
         let band = if style == IslandStyle::Card {
             BAND_H * s
@@ -607,7 +608,7 @@ impl Projector {
         let [ar, ag, ab] = frame.accent;
         let cy = y + band + (h - band) / 2.0;
         match style {
-            IslandStyle::Card => {
+            IslandStyle::Card | IslandStyle::Mini | IslandStyle::Cover | IslandStyle::Lyrics => {
                 // La línea de reposo, ensanchada: el avance arriba de todo.
                 paint.set_color_rgba8(255, 255, 255, 40);
                 fill_rounded_rect(pixmap, &paint, x, y, w, band, 0.0);
