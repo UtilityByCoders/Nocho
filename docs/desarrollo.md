@@ -80,7 +80,7 @@ Cada release publica además una copia del instalador llamada `notch-isla-setup-
 - Animación con un **resorte amortiguado** (`src/spring.rs`). El temporizador solo existe mientras algo se mueve, y al ritmo que eso necesita: **en reposo, 0 % de CPU**. Con pantallas de más de 60 Hz se sincroniza con el refresco del monitor.
 - Consciente del DPI por monitor (nítida con escalado 125 %, 150 %…).
 - **Música por SMTC** (`Windows.Media.Control`) con eventos, sin sondeo. Los eventos llegan en otros hilos y se pasan a la ventana con `PostMessageW`.
-- **Carátula** decodificada con WIC (`Windows.Graphics.Imaging`), recortada al centro, en dos tamaños: el de siempre y el grande del diseño Portada. De ella salen también los tonos del fondo de los diseños Mini, Portada y Letra (`media::tones_of`).
+- **Carátula** decodificada con WIC (`Windows.Graphics.Imaging`), recortada al centro, en dos tamaños: el de siempre y el grande del diseño Portada. De ella salen también los tonos del fondo de ese diseño (`media::tones_of`).
 - **Texto** con DirectWrite, dibujado por Direct2D en modo software sobre el mismo mapa de bits.
 - **Barras de audio reales**: captura el audio de la app que suena (WASAPI loopback por proceso) y lo separa en bandas con una FFT. Solo corre mientras se ven las barras.
 - **Menús propios** dibujados igual que la isla, en lugar del menú clásico de Windows.
