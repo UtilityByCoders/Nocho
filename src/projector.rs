@@ -142,6 +142,23 @@ pub struct Projector {
     frames_drawn: u64,
 }
 
+/// Contorno abierto de la píldora de la tarjeta: baja por un lado, redondea las esquinas de abajo
+/// y sube por el otro, sin cruzar la línea del avance.
+fn hanging_border(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    const KAPPA: f32 = 0.552_284_8;
+    let r = r.min(w / 2.0).min(h).max(0.0);
+    let k = r * (1.0 - KAPPA);
+    let (x1, y1) = (x + w, y + h);
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(x, y);
+    pb.line_to(x, y1 - r);
+    pb.cubic_to(x, y1 - k, x + k, y1, x + r, y1);
+    pb.line_to(x1 - r, y1);
+    pb.cubic_to(x1 - k, y1, x1, y1 - k, x1, y1 - r);
+    pb.line_to(x1, y);
+    pb.finish()
+}
+
 impl Projector {
     /// La isla a la que se avisa cuando se hace clic en la píldora.
     pub fn send_clicks_to(&self, island: HWND) {
@@ -602,7 +619,13 @@ impl Projector {
         }
         if style == IslandStyle::Bubble || translucent {
             paint.set_color_rgba8(255, 255, 255, 30);
-            if let Some(border) = rounded_rect_path(x + 0.5, y + 0.5, w - 1.0, h - 1.0, r - 0.5) {
+            let border = if style == IslandStyle::Bubble {
+                rounded_rect_path(x + 0.5, y + 0.5, w - 1.0, h - 1.0, r - 0.5)
+            } else {
+                // Sin contorno arriba: ahí está la línea, y uno redondeado la cruzaría.
+                hanging_border(x + 0.5, y + band, w - 1.0, h - band - 0.5, r - 0.5)
+            };
+            if let Some(border) = border {
                 stroke_path(pixmap, &paint, &border, 1.0);
             }
         }

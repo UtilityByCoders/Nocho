@@ -4671,10 +4671,16 @@ mod tests {
                 settings.island_style = style;
                 settings.translucent = true;
             }
+            // `NOCHO_PREVIEW_REST`: la isla en reposo, sonando y con la letra en el borde.
+            let rest = std::env::var_os("NOCHO_PREVIEW_REST").is_some();
+            if rest {
+                settings.pinned_expanded = false;
+                settings.lyrics_projector = true;
+            }
             let mut app = App::new(hwnd, monitors::find(""), settings).unwrap();
             app.tray.remove();
             app.pos.y += 150;
-            app.idle_hidden = false;
+            app.idle_hidden = rest;
             if std::env::var_os("NOCHO_PREVIEW_INDICATORS").is_some() {
                 app.battery_visible = true;
                 app.battery_low = true;
@@ -4713,7 +4719,7 @@ mod tests {
                     title: "Bad Apple!!".into(),
                     artist: "nomico".into(),
                     album: String::new(),
-                    playing: false,
+                    playing: rest,
                     cover: Some(media::Cover {
                         accent: [240, 160, 112],
                         tones: media::tones_of(&test_art()),
@@ -4732,8 +4738,9 @@ mod tests {
                     repeat: None,
                 }));
             }
-            app.presence.reset(1.0);
-            app.spring.reset(1.0);
+            app.presence.reset(if rest { 0.0 } else { 1.0 });
+            app.spring.reset(if rest { 0.0 } else { 1.0 });
+            app.spring.set_target(if rest { 0.0 } else { 1.0 });
             APP.with(|cell| *cell.borrow_mut() = Some(app));
             with_app(|app| {
                 app.update_visibility();
