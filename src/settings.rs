@@ -30,9 +30,9 @@ pub enum IslandStyle {
     /// Tarjeta flotante con pestañas y letra; en reposo, la línea del borde.
     #[default]
     Card,
-    /// Negra y pegada al borde superior, como el notch de una pantalla.
+    /// Opaca y pegada al borde superior, como el notch de una pantalla.
     Notch,
-    /// Píldora negra flotante que, en reposo, muestra lo que suena.
+    /// Píldora opaca flotante que, en reposo, muestra lo que suena.
     Bubble,
     // Se guarda la posición en el registro: los diseños nuevos van siempre al final.
     /// Tarjeta teñida con el color de la carátula, que se ve en grande; con la letra activada,
@@ -66,7 +66,7 @@ impl IslandStyle {
         }
     }
 
-    /// Negra y opaca: el desenfoque del fondo no se aplica.
+    /// Opaca: el desenfoque del fondo no se aplica.
     pub fn opaque(self) -> bool {
         matches!(self, Self::Notch | Self::Bubble)
     }
@@ -121,6 +121,17 @@ impl IslandColor {
         })
     }
 
+    /// Fondo de la isla en todos los diseños: el color elegido, oscuro para que el texto blanco
+    /// se lea siempre. El negro sigue siendo casi negro.
+    pub fn body(self) -> [u8; 3] {
+        self.blend(6, 30)
+    }
+
+    /// Arriba y abajo del degradado de Portada cuando la canción no trae carátula.
+    pub fn tones(self) -> [[u8; 3]; 2] {
+        [self.blend(38, 45), self.blend(14, 22)]
+    }
+
     /// Mezcla el color elegido con un gris para mantener legibles fondos e iconos.
     pub fn blend(self, gray: u8, strength: u16) -> [u8; 3] {
         self.0.map(|channel| {
@@ -156,7 +167,7 @@ pub struct Settings {
     pub offset_x: i32,
     /// Adapta la frecuencia de cuadros de las animaciones a los Hz del monitor (120 Hz, 240 Hz, etc.).
     pub high_refresh: bool,
-    /// Fondo desenfocado por el compositor con tinte oscuro (si no, negro opaco).
+    /// Fondo desenfocado por el compositor con tinte oscuro (si no, opaco).
     pub translucent: bool,
     /// Expandir al pasar el puntero; por defecto se requiere un clic.
     pub expand_on_hover: bool,
@@ -365,6 +376,22 @@ mod tests {
 
     /// La posición de cada diseño se guarda en el registro: cambiar el orden le cambiaría el
     /// diseño a quien ya eligió uno.
+    /// Cualquier color tiñe el fondo, que queda oscuro: el texto de encima es blanco.
+    #[test]
+    fn el_color_tine_el_fondo_sin_quitar_contraste() {
+        for color in [[66, 132, 235], [217, 63, 78], [60, 169, 105], [255, 230, 0]] {
+            let body = IslandColor(color).body();
+            let (min, max) = (body.iter().min().unwrap(), body.iter().max().unwrap());
+            assert!(max - min >= 20, "{color:?} casi no se nota: {body:?}");
+        }
+        for color in [[255; 3], [255, 255, 0], [0; 3]] {
+            let color = IslandColor(color);
+            for tone in [color.body(), color.tones()[1]] {
+                assert!(tone.into_iter().all(|c| c <= 84), "{tone:?}");
+            }
+        }
+    }
+
     #[test]
     fn los_disenos_conservan_su_numero() {
         for (i, style) in IslandStyle::ALL.into_iter().enumerate() {

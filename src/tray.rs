@@ -447,10 +447,8 @@ fn build_settings_items(state: &MenuState) -> Vec<Item> {
         max: 40,
     });
     if settings.island_style.opaque() {
-        // El notch y la burbuja son negros y opacos: ahí el desenfoque no se aplica.
-        blur = vec![Item::Label(
-            "El notch y la burbuja son siempre negros".to_string(),
-        )];
+        // El notch y la burbuja son opacos: ahí el desenfoque no se aplica.
+        blur = vec![Item::Label("El notch y la burbuja son opacos".to_string())];
     }
     items.push(Item::Group {
         label: "Desenfoque del fondo".to_string(),

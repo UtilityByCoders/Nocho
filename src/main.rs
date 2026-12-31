@@ -958,6 +958,7 @@ impl App {
             self.scale,
             self.monitor_rect(),
             notice,
+            self.settings.island_color,
             ms,
             clickable,
         ) {
@@ -2728,7 +2729,7 @@ impl App {
                 .zip(m.timeline)
                 .map(|(fraction, t)| (fraction, clock(fraction * t.duration))),
             accent: cover.map_or([255, 255, 255], |c| c.accent),
-            tones: cover.map_or(island::NEUTRAL_TONES, |c| c.tones),
+            tones: cover.map(|c| c.tones),
             volume: self.app_level,
             progress: m
                 .timeline
@@ -3011,6 +3012,7 @@ impl App {
                 m.cover.as_ref().map(|c| c.image.as_ref()),
                 m.playing,
                 ghost,
+                self.settings.island_color,
             );
             // Se redibuja solo cuando la línea crece un píxel (en pausa, nunca).
             if let (true, Some(t)) = (m.playing, m.timeline) {
@@ -3024,11 +3026,12 @@ impl App {
                 &mut self.surface.pixmap,
                 self.scale,
                 None,
-                [128, 132, 142],
+                self.settings.island_color.light(),
                 self.update.is_some(),
                 None,
                 false,
                 ghost,
+                self.settings.island_color,
             );
         }
         if strip && self.battery_low && !ghost {
@@ -3161,6 +3164,7 @@ impl App {
             } else {
                 let media = self.media.as_ref();
                 projecting = projector.render(&projector::Frame {
+                    color: self.settings.island_color,
                     content,
                     cx,
                     top: self.pos.y,
@@ -5452,7 +5456,7 @@ mod tests {
         let color = crate::settings::IslandColor::default();
         let art = test_art();
         let player = |shuffle| island::Controls {
-            tones: media::tones_of(&art),
+            tones: Some(media::tones_of(&art)),
             volume: 0.8,
             playing: true,
             hovered: None,
@@ -5709,6 +5713,7 @@ mod tests {
                 Some(&cover),
                 true,
                 false,
+                color,
             );
             surface.copy_to_dib();
             save(&mut surface, &format!("{prefix}-reposo"));
@@ -5725,6 +5730,7 @@ mod tests {
                 Some(&cover),
                 false,
                 false,
+                color,
             );
             surface.copy_to_dib();
             save(&mut surface, &format!("{prefix}-reposo-pausa"));
@@ -5739,6 +5745,7 @@ mod tests {
                 None,
                 false,
                 false,
+                color,
             );
             island::draw_edge_battery_marker(&mut surface.pixmap, scale);
             surface.copy_to_dib();
@@ -5775,7 +5782,7 @@ mod tests {
                     ..Default::default()
                 },
                 Some(island::Controls {
-                    tones: island::NEUTRAL_TONES,
+                    tones: None,
                     volume: 0.5,
                     playing: true,
                     hovered: None,

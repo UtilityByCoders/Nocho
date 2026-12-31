@@ -8,8 +8,8 @@
 //! la barra de progreso, los controles centrados y debajo la letra sincronizada si está activa.
 //!
 //! El diseño elegido (`IslandStyle`) cambia la forma, no el contenido: la tarjeta flota con las
-//! cuatro esquinas redondeadas; el notch es negro, va pegado al borde superior con las esquinas
-//! de arriba fundidas en él; la burbuja es una píldora negra flotante. En reposo, la tarjeta
+//! cuatro esquinas redondeadas; el notch va pegado al borde superior con las esquinas
+//! de arriba fundidas en él; la burbuja es una píldora flotante. En reposo, la tarjeta
 //! deja la línea del borde y los otros dos, una píldora con la carátula, el avance y las barras.
 //! Portada es una tarjeta más angosta teñida con el color de la carátula, que se ve en grande;
 //! al activar la letra se transforma: la carátula se encoge y los versos ocupan su lugar. Solo
@@ -58,7 +58,7 @@ pub fn style() -> IslandStyle {
 
 /// Nada suena: el notch y la burbuja descansan como la tarjeta, en la línea fina del borde.
 /// Lo fija `main` cada vez que cambia la música; así la píldora solo aparece mientras suena
-/// algo y, el resto del tiempo, no queda una forma negra a la vista.
+/// algo y, el resto del tiempo, no queda una forma a la vista.
 static QUIET: AtomicBool = AtomicBool::new(true);
 
 pub fn set_quiet(quiet: bool) {
@@ -468,7 +468,7 @@ fn rest_pill(max_w: f32, scale: f32) -> (f32, f32, f32, f32, f32) {
 /// Línea de tiempo en el borde superior: indica que la isla sigue disponible.
 /// Tocar la línea con el mouse la hace volver; todo su ancho recibe el mouse.
 /// `progress`: avance si la app lo informa; `update`: marca una versión nueva con un segmento azul.
-/// En el notch y la burbuja es una píldora negra con la carátula, el avance y las barras
+/// En el notch y la burbuja es una píldora con la carátula, el avance y las barras
 /// (quietas: en reposo no se anima nada, para no gastar).
 /// `ghost`: la píldora de la letra la tapa; se dibuja casi transparente, solo para que siga
 /// recibiendo el mouse (la letra deja pasar los clics).
@@ -482,6 +482,7 @@ pub fn draw_edge_strip(
     cover: Option<&Pixmap>,
     playing: bool,
     ghost: bool,
+    color: crate::settings::IslandColor,
 ) {
     if ghost {
         let mut paint = Paint::default();
@@ -497,7 +498,9 @@ pub fn draw_edge_strip(
         return;
     }
     if rest_style() != IslandStyle::Card {
-        draw_rest_pill(pixmap, scale, progress, accent, update, cover, playing);
+        draw_rest_pill(
+            pixmap, scale, progress, accent, update, cover, playing, color,
+        );
         return;
     }
     let w = edge_strip_width(scale);
@@ -542,6 +545,7 @@ pub fn draw_edge_strip(
 
 /// Píldora de reposo del notch y la burbuja: carátula a la izquierda, avance en el medio y
 /// barras a la derecha. Sin música, solo la forma con una línea tenue.
+#[allow(clippy::too_many_arguments)]
 fn draw_rest_pill(
     pixmap: &mut Pixmap,
     scale: f32,
@@ -550,6 +554,7 @@ fn draw_rest_pill(
     update: bool,
     cover: Option<&Pixmap>,
     playing: bool,
+    color: crate::settings::IslandColor,
 ) {
     let s = scale;
     let (x, y, w, h, r) = rest_pill(pixmap.width() as f32, s);
@@ -557,7 +562,8 @@ fn draw_rest_pill(
         anti_alias: true,
         ..Default::default()
     };
-    paint.set_color_rgba8(0, 0, 0, 255);
+    let [r_color, g_color, b_color] = color.body();
+    paint.set_color_rgba8(r_color, g_color, b_color, 255);
     let shape = if style() == IslandStyle::Notch {
         notch_path(x, y, w, h, r, NOTCH_EAR.0 * s)
     } else {
@@ -949,7 +955,7 @@ pub struct Controls {
     /// Color de las barras de audio y del avance en el borde (tomado de la carátula).
     pub accent: [u8; 3],
     /// Fondo degradado de las tarjetas teñidas, de arriba a abajo (tomado de la carátula).
-    pub tones: [[u8; 3]; 2],
+    pub tones: Option<[[u8; 3]; 2]>,
     /// Nivel de la barra de volumen, si el diseño la muestra.
     pub volume: f32,
     /// Fracción reproducida, o `None` si la app no informa el avance (no se dibuja la barra).
@@ -1283,7 +1289,7 @@ pub fn bounds(
     };
     let (mut x0, mut x1, mut y1) = (g.x0, g.x1(), g.y0 + g.h);
     // Mientras se expande o se encoge, el contenido (botones, tiempos, letra) se ubica como
-    // en la isla expandida y se desvanece: asoma fuera del cuadro negro, que es más chico.
+    // en la isla expandida y se desvanece: asoma fuera de la isla, que es más chico.
     // La zona lo cubre entero, si no quedarían restos de esos cuadros al encogerse.
     if g.alpha > 0.0 {
         let (w, mut h) = expanded_size(shape);
@@ -1468,8 +1474,6 @@ pub fn volume_fraction(
     Some(((x - bx) / bw.max(1.0)).clamp(0.0, 1.0))
 }
 
-/// Tonos del fondo teñido sin carátula (todavía no llega o la app no la da).
-pub const NEUTRAL_TONES: [[u8; 3]; 2] = [[74, 74, 82], [36, 36, 42]];
 /// Opacidad del fondo teñido sobre el desenfoque, arriba y abajo: deja ver algo del escritorio
 /// sin que el texto blanco se pierda sobre una ventana clara.
 const TINT_ALPHA: [f32; 2] = [186.0, 214.0];
@@ -1537,7 +1541,7 @@ pub fn draw(
         shape,
     );
     // Mientras la isla pasa de la forma de aviso a la de la música, el reproductor espera a
-    // que haya lugar para él (no se sale del cuadro negro).
+    // que haya lugar para él (no se sale de la isla).
     let g = match notice {
         Some(_) => g,
         None => Geometry {
@@ -1555,13 +1559,12 @@ pub fn draw(
 
     let style = style();
     let tinted = tinted_player(shape);
-    // El notch y la burbuja son negro puro, como el borde de una pantalla.
-    let ([r, g_color, b], alpha) = if style.opaque() {
-        ([0, 0, 0], 255)
-    } else if translucent {
-        (color.blend(13, 18), 118)
+    // Todos los diseños llevan el color elegido; solo la tarjeta deja ver lo de atrás.
+    let [r, g_color, b] = color.body();
+    let alpha = if translucent && !style.opaque() {
+        140
     } else {
-        (color.blend(8, 14), 255)
+        255
     };
     paint.set_color_rgba8(r, g_color, b, alpha);
     if style == IslandStyle::Notch {
@@ -1578,7 +1581,10 @@ pub fn draw(
         }
     } else {
         if tinted {
-            let tones = controls.as_ref().map_or(NEUTRAL_TONES, |c| c.tones);
+            let tones = controls
+                .as_ref()
+                .and_then(|c| c.tones)
+                .unwrap_or_else(|| color.tones());
             let plain = ([r, g_color, b], alpha);
             if let Some(shader) = tinted_shader(&g, tones, translucent, shape.notice, plain) {
                 paint.shader = shader;
@@ -1586,13 +1592,6 @@ pub fn draw(
         }
         fill_rounded_rect(pixmap, &paint, g.x0, g.y0, g.w, g.h, g.r);
     }
-    // Sobre el degradado, los íconos y el avance van en blanco, no con el color de la isla.
-    let color = if tinted {
-        crate::settings::IslandColor([255; 3])
-    } else {
-        color
-    };
-
     // El notch no lleva borde: se funde con el de la pantalla.
     let [r, g_color, b] = color.blend(255, 48);
     let border_alpha = match style {
@@ -1714,7 +1713,7 @@ pub fn draw(
             }
         }
         if let Some(volume) = player.volume {
-            draw_volume_bar(pixmap, &g, volume, c.volume);
+            draw_volume_bar(pixmap, &g, volume, c.volume, color);
         }
         if let Some(progress) = c.progress.filter(|_| player.seek) {
             draw_progress(pixmap, &g, c.seek_hover.is_some(), progress, color);
@@ -1836,6 +1835,7 @@ pub fn draw_notice_card(
     scale: f32,
     notice: &Notice,
     text_w: f32,
+    color: crate::settings::IslandColor,
 ) -> LayoutAreas {
     let g = Geometry {
         x0: 0.0,
@@ -1851,7 +1851,8 @@ pub fn draw_notice_card(
         anti_alias: true,
         ..Default::default()
     };
-    paint.set_color_rgba8(20, 20, 24, 250);
+    let [r, green, b] = color.body();
+    paint.set_color_rgba8(r, green, b, 250);
     fill_rounded_rect(pixmap, &paint, g.x0, g.y0, g.w, g.h, g.r);
     if let Some(path) = rounded_rect_path(0.5, 0.5, g.w - 1.0, g.h - 1.0, g.r) {
         paint.set_color_rgba8(255, 255, 255, 36);
@@ -2412,7 +2413,13 @@ fn draw_progress(
 }
 
 /// Barra de volumen con un parlante a cada lado: apagado a la izquierda, sonando a la derecha.
-fn draw_volume_bar(pixmap: &mut Pixmap, g: &Geometry, (x, cy, w): (f32, f32, f32), level: f32) {
+fn draw_volume_bar(
+    pixmap: &mut Pixmap,
+    g: &Geometry,
+    (x, cy, w): (f32, f32, f32),
+    level: f32,
+    color: crate::settings::IslandColor,
+) {
     let s = g.scale;
     let alpha = g.player.extras * g.fits(cy + 8.0);
     let (x, y, w) = (g.x0 + x * s, g.y0 + cy * s, w * s);
@@ -2423,7 +2430,8 @@ fn draw_volume_bar(pixmap: &mut Pixmap, g: &Geometry, (x, cy, w): (f32, f32, f32
     };
     paint.set_color_rgba8(255, 255, 255, (alpha * 48.0) as u8);
     fill_rounded_rect(pixmap, &paint, x, y - h / 2.0, w, h, h / 2.0);
-    paint.set_color_rgba8(255, 255, 255, (alpha * 235.0) as u8);
+    let [r, green, b] = color.light();
+    paint.set_color_rgba8(r, green, b, (alpha * 255.0) as u8);
     let filled = w * level.clamp(0.0, 1.0);
     if filled > 0.0 {
         fill_rounded_rect(pixmap, &paint, x, y - h / 2.0, filled.max(h), h, h / 2.0);
@@ -2947,7 +2955,7 @@ mod tests {
             hovered: None,
             seek_hover: None,
             accent: [200, 120, 60],
-            tones: NEUTRAL_TONES,
+            tones: None,
             volume: 0.7,
             progress: Some(0.4),
             sessions: (0, 1),
@@ -3376,7 +3384,7 @@ mod tests {
         }
     }
 
-    /// Sin nada sonando, ningún diseño deja la píldora negra: todos descansan en la línea.
+    /// Sin nada sonando, ningún diseño deja la píldora: todos descansan en la línea.
     #[test]
     fn sin_musica_todos_los_disenos_descansan_en_la_linea() {
         for style in IslandStyle::ALL {
