@@ -2540,7 +2540,7 @@ impl App {
         let centering = self.x_spring.step(dt);
 
         let expanding = self.spring.step(dt);
-        let entering = self.presence.step(dt);
+        let entering = self.presence.step_stopping_at_zero(dt);
         // Terminó de subir: recién ahora, fuera de la vista, vuelve a la forma de reposo.
         if !entering && !self.visible && self.presence.value <= 0.0 && self.spring.value > 0.0 {
             self.spring.reset(0.0);
