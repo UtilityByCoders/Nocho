@@ -1,12 +1,15 @@
 //! Configuración por categorías. Solo dibuja al recibir entrada o un cambio de estado.
+//! La ventana es de vidrio: un tinte translúcido sobre lo de atrás, difuminado por `backdrop`.
 //! El bucle despacha los mensajes de la isla; los comandos se ejecutan sin préstamos de App.
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
-use tiny_skia::{Color, Paint};
+use tiny_skia::{
+    Color, FillRule, GradientStop, LinearGradient, Paint, Pixmap, Point, SpreadMode, Transform,
+};
 use windows::core::{w, Result, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
@@ -16,10 +19,11 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::backdrop::LazyBackdrop;
 use crate::color_picker::{Action as PickerAction, Picker};
 use crate::island::{self, LabelArea, LayoutAreas, TextArea};
 use crate::menu::Item;
-use crate::settings::IslandColor;
+use crate::settings::{IslandColor, IslandStyle};
 use crate::text::TextRenderer;
 use crate::Surface;
 
@@ -40,15 +44,25 @@ const CONTENT_BOTTOM: f32 = 500.0;
 // Colores de la marca, tomados del logo de Nocho: la cinta crema y la cinta pizarra.
 /// Crema del logo: acentos, interruptores encendidos y deslizadores.
 const CREAM: [u8; 3] = [237, 227, 210];
-/// Pizarra del logo: categoría elegida.
-const SLATE: [u8; 3] = [71, 75, 88];
 /// Fondo de la ventana: la pizarra llevada casi a negro.
 const BASE: [u8; 3] = [21, 23, 28];
-const SIDEBAR: [u8; 3] = [29, 32, 39];
-const ROW: [u8; 3] = [35, 38, 46];
-const FOCUS: [u8; 3] = [50, 54, 65];
+/// Opacidad del fondo sobre el desenfoque, arriba y abajo: el texto se lee aun sobre una
+/// ventana blanca.
+const GLASS_ALPHA: [u8; 2] = [200, 216];
+/// Desenfoque de lo que hay detrás (píxeles lógicos).
+const GLASS_BLUR: f32 = 34.0;
+/// Esquinas de la ventana.
+const CORNER: f32 = 20.0;
+// Capas de vidrio: blanco apenas opaco sobre el fondo.
+const SIDEBAR: [u8; 4] = [255, 255, 255, 12];
+const ROW: [u8; 4] = [255, 255, 255, 17];
+const FOCUS: [u8; 4] = [255, 255, 255, 38];
+/// Categoría elegida.
+const SELECTED: [u8; 4] = [255, 255, 255, 34];
+/// Canto de luz de los paneles.
+const EDGE_LIGHT: [u8; 4] = [255, 255, 255, 22];
 /// Interruptor apagado y riel del deslizador.
-const TRACK: [u8; 3] = [60, 64, 76];
+const TRACK: [u8; 4] = [255, 255, 255, 46];
 /// Perilla sobre el riel apagado; sobre el crema va la pizarra oscura.
 const KNOB: [u8; 3] = [246, 241, 232];
 const KNOB_ON: [u8; 3] = [33, 36, 44];
@@ -67,7 +81,44 @@ enum Event {
 }
 
 thread_local! {
+    /// Desenfoque detrás de la ventana. Aparte del panel: Windows avisa los movimientos en medio
+    /// del arrastre, que corre su propio bucle de mensajes.
+    static GLASS: RefCell<LazyBackdrop> = RefCell::new(LazyBackdrop::default());
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// Lleva el desenfoque justo detrás de la ventana, o lo esconde con ella. Devuelve si se ve.
+fn sync_glass(hwnd: HWND) -> bool {
+    GLASS.with(|glass| {
+        let Ok(mut glass) = glass.try_borrow_mut() else {
+            return false;
+        };
+        let mut rect = RECT::default();
+        let shown = unsafe {
+            IsWindowVisible(hwnd).as_bool()
+                && !IsIconic(hwnd).as_bool()
+                && GetWindowRect(hwnd, &mut rect).is_ok()
+        };
+        if !shown {
+            if let Some(backdrop) = glass.as_mut() {
+                backdrop.hide();
+            }
+            return false;
+        }
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        let scale = w as f32 / WIDTH;
+        glass.get_or_create().is_some_and(|backdrop| {
+            let shown = backdrop.show(
+                hwnd,
+                (rect.left, rect.top, w as u32, h as u32),
+                (0.0, 0.0, w as f32, h as f32, CORNER * scale),
+                (GLASS_BLUR * scale).round() as u32,
+                1.0,
+            );
+            backdrop.place_behind(hwnd);
+            shown
+        })
+    })
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -87,6 +138,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_ERASEBKGND => return LRESULT(1),
         _ => None,
     };
+    if matches!(msg, WM_WINDOWPOSCHANGED | WM_SHOWWINDOW) && WINDOW.load(Ordering::SeqCst) != 0 {
+        let result = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+        sync_glass(hwnd);
+        return result;
+    }
     if let Some(event) = event {
         EVENTS.with_borrow_mut(|events| {
             if matches!(event, Event::Move(..)) && matches!(events.back(), Some(Event::Move(..))) {
@@ -105,6 +161,23 @@ struct Row {
     item: Item,
     top: f32,
     height: f32,
+    /// Los diseños van uno al lado del otro: (borde izquierdo, ancho).
+    x: f32,
+    w: f32,
+}
+
+/// Ancho de una fila completa.
+const ROW_W: f32 = WIDTH - CONTENT_X - 24.0;
+/// Alto de la silueta de un diseño con su nombre, y separación entre una y otra.
+const TILE_H: f32 = 128.0;
+const TILE_GAP: f32 = 10.0;
+
+/// Diseño que elige esa fila, si es una de las siluetas.
+fn row_style(item: &Item) -> Option<IslandStyle> {
+    match item {
+        Item::Action { id, .. } => crate::tray::style_of(*id),
+        _ => None,
+    }
 }
 
 fn rows(items: &[Item]) -> Vec<Row> {
@@ -114,7 +187,22 @@ fn rows(items: &[Item]) -> Vec<Row> {
                 if !matches!(items.first(), Some(Item::Label(title)) if title == label) {
                     append(&[Item::Label(label.clone())], out, y);
                 }
-                append(items, out, y);
+                if items.iter().all(|item| row_style(item).is_some()) && !items.is_empty() {
+                    let count = items.len() as f32;
+                    let w = (ROW_W - TILE_GAP * (count - 1.0)) / count;
+                    for (i, item) in items.iter().enumerate() {
+                        out.push(Row {
+                            item: item.clone(),
+                            top: *y,
+                            height: TILE_H,
+                            x: CONTENT_X + i as f32 * (w + TILE_GAP),
+                            w,
+                        });
+                    }
+                    *y += TILE_H;
+                } else {
+                    append(items, out, y);
+                }
                 continue;
             }
             let height = match item {
@@ -128,6 +216,8 @@ fn rows(items: &[Item]) -> Vec<Row> {
                 item: item.clone(),
                 top: *y,
                 height,
+                x: CONTENT_X,
+                w: ROW_W,
             });
             *y += height;
         }
@@ -137,8 +227,156 @@ fn rows(items: &[Item]) -> Vec<Row> {
     out
 }
 
+/// Miniatura de un diseño: una pantalla con la isla abierta como se ve de verdad, del color
+/// elegido (Portada, con el degradado de una carátula). `(x, y, w, h)` en píxeles físicos.
+fn draw_style_preview(
+    pixmap: &mut Pixmap,
+    style: IslandStyle,
+    color: IslandColor,
+    (x, y, w, h): (f32, f32, f32, f32),
+    s: f32,
+) {
+    fn gradient(from: [u8; 4], to: [u8; 4], (x, y, w, h): (f32, f32, f32, f32)) -> Paint<'static> {
+        let stop = |[r, g, b, a]: [u8; 4]| Color::from_rgba8(r, g, b, a);
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        if let Some(shader) = LinearGradient::new(
+            Point::from_xy(x, y),
+            Point::from_xy(x + w, y + h),
+            vec![
+                GradientStop::new(0.0, stop(from)),
+                GradientStop::new(1.0, stop(to)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            paint.shader = shader;
+        }
+        paint
+    }
+    let solid = |[r, g, b]: [u8; 3], a: u8| {
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        paint.set_color_rgba8(r, g, b, a);
+        paint
+    };
+    // La pantalla, con un fondo de escritorio discreto.
+    let screen = (x, y, w, h);
+    let paint = gradient([116, 128, 158, 150], [62, 66, 92, 150], screen);
+    island::fill_rounded_rect(pixmap, &paint, x, y, w, h, 7.0 * s);
+
+    let [r, g, b] = color.body();
+    let body = solid([r, g, b], 255);
+    let light = color.light();
+    // Carátula de muestra.
+    const ART: [[u8; 4]; 2] = [[255, 176, 112, 255], [214, 72, 120, 255]];
+    let mut rect = |paint: &Paint, x: f32, y: f32, w: f32, h: f32, r: f32| {
+        island::fill_rounded_rect(pixmap, paint, x, y, w * s, h * s, r * s);
+    };
+    let cx = x + w / 2.0;
+    let white = |a| solid([255; 3], a);
+    match style {
+        IslandStyle::Cover => {
+            let (cw, ch) = (34.0, 60.0);
+            let (left, top) = (cx - cw / 2.0 * s, y + 4.0 * s);
+            let area = (left, top, cw * s, ch * s);
+            let tint = gradient([150, 74, 86, 235], [66, 30, 52, 245], area);
+            rect(&tint, left, top, cw, ch, 6.0);
+            let art = (left + 4.0 * s, top + 4.0 * s, 26.0 * s, 26.0 * s);
+            rect(
+                &gradient(ART[0], ART[1], art),
+                art.0,
+                art.1,
+                26.0,
+                26.0,
+                3.5,
+            );
+            rect(&white(230), art.0, top + 34.0 * s, 17.0, 2.5, 1.25);
+            rect(&white(120), art.0, top + 38.5 * s, 11.0, 2.0, 1.0);
+            rect(&white(60), art.0, top + 44.5 * s, 26.0, 1.5, 0.75);
+            rect(&solid(light, 255), art.0, top + 44.5 * s, 12.0, 1.5, 0.75);
+            for (i, size) in [3.0, 5.0, 3.0].into_iter().enumerate() {
+                let bx = cx + (i as f32 - 1.0) * 8.0 * s - size / 2.0 * s;
+                rect(
+                    &white(240),
+                    bx,
+                    top + (52.5 - size / 2.0) * s,
+                    size,
+                    size,
+                    size / 2.0,
+                );
+            }
+        }
+        _ => {
+            // (ancho, alto, separación del borde, radio)
+            let (cw, ch, gap, radius) = match style {
+                IslandStyle::Notch => (74.0, 40.0, 0.0, 9.0),
+                IslandStyle::Bubble => (66.0, 42.0, 6.0, 15.0),
+                _ => (76.0, 42.0, 6.0, 6.0),
+            };
+            let (left, top) = (cx - cw / 2.0 * s, y + gap * s);
+            if style == IslandStyle::Notch {
+                let shape = island::notch_path(left, top, cw * s, ch * s, radius * s, 5.0 * s);
+                if let Some(path) = shape {
+                    pixmap.fill_path(&path, &body, FillRule::Winding, Transform::identity(), None);
+                }
+            } else {
+                rect(&body, left, top, cw, ch, radius);
+            }
+            let mut rect = |paint: &Paint, x: f32, y: f32, w: f32, h: f32, r: f32| {
+                island::fill_rounded_rect(
+                    pixmap,
+                    paint,
+                    left + x * s,
+                    top + y * s,
+                    w * s,
+                    h * s,
+                    r * s,
+                );
+            };
+            // La burbuja no lleva pestañas arriba: las páginas van abajo.
+            let bubble = style == IslandStyle::Bubble;
+            let (pad, row) = if bubble { (9.0, 7.0) } else { (6.0, 11.0) };
+            if !bubble {
+                rect(&white(70), pad, 5.0, 14.0, 3.0, 1.5);
+                rect(&white(34), pad + 16.0, 5.0, 6.0, 3.0, 1.5);
+                rect(&white(34), pad + 24.0, 5.0, 6.0, 3.0, 1.5);
+            }
+            let art = (left + pad * s, top + row * s, 13.0 * s, 13.0 * s);
+            rect(&gradient(ART[0], ART[1], art), pad, row, 13.0, 13.0, 3.0);
+            rect(&white(230), pad + 17.0, row + 3.0, 22.0, 2.5, 1.25);
+            rect(&white(120), pad + 17.0, row + 8.0, 15.0, 2.0, 1.0);
+            let bar = cw - 2.0 * pad;
+            rect(&white(60), pad, row + 16.5, bar, 1.5, 0.75);
+            rect(&solid(light, 255), pad, row + 16.5, bar * 0.45, 1.5, 0.75);
+            for (i, size) in [3.0, 5.0, 3.0].into_iter().enumerate() {
+                let bx = cw / 2.0 + (i as f32 - 1.0) * 9.0 - size / 2.0;
+                rect(
+                    &solid(light, 255),
+                    bx,
+                    row + 23.5 - size / 2.0,
+                    size,
+                    size,
+                    size / 2.0,
+                );
+            }
+            if bubble {
+                rect(&white(80), cw / 2.0 - 10.0, 36.0, 9.0, 2.0, 1.0);
+                rect(&white(40), cw / 2.0 + 1.0, 36.0, 4.0, 2.0, 1.0);
+                rect(&white(40), cw / 2.0 + 7.0, 36.0, 4.0, 2.0, 1.0);
+            }
+        }
+    }
+}
+
 struct Panel {
     hwnd: HWND,
+    /// Color de la isla: tiñe un poco la ventana y las siluetas.
+    color: IslandColor,
     surface: Surface,
     text: TextRenderer,
     scale: f32,
@@ -257,11 +495,6 @@ impl Panel {
         };
         self.surface.pixmap.fill(Color::TRANSPARENT);
         let [accent_r, accent_g, accent_b] = CREAM;
-        let [base_r, base_g, base_b] = BASE;
-        let [side_r, side_g, side_b] = SIDEBAR;
-        let [selected_r, selected_g, selected_b] = SLATE;
-        let [row_r, row_g, row_b] = ROW;
-        let [focus_r, focus_g, focus_b] = FOCUS;
         let [toggle_r, toggle_g, toggle_b] = CREAM;
         macro_rules! rect {
             ($x:expr, $y:expr, $w:expr, $h:expr, $r:expr, $color:expr) => {{
@@ -297,7 +530,67 @@ impl Panel {
                 });
             };
         }
-        rect!(0.0, 0.0, WIDTH, HEIGHT, 18.0, [base_r, base_g, base_b, 255]);
+        macro_rules! edge {
+            ($x:expr, $y:expr, $w:expr, $h:expr, $r:expr, $color:expr, $line:expr) => {{
+                let [r, g, b, a] = $color;
+                paint.set_color_rgba8(r, g, b, a);
+                let half = $line / 2.0;
+                if let Some(path) = island::rounded_rect_path(
+                    $x * s + half,
+                    $y * s + half,
+                    $w * s - $line,
+                    $h * s - $line,
+                    $r * s - half,
+                ) {
+                    island::stroke_path(&mut self.surface.pixmap, &paint, &path, $line);
+                }
+            }};
+        }
+        // El vidrio: un tinte con algo del color de la isla, más denso abajo. Sin desenfoque
+        // (Windows sin efectos de transparencia) queda opaco.
+        let glass = sync_glass(self.hwnd);
+        let stop = |i: usize, strength: f32| {
+            let [r, g, b]: [u8; 3] = std::array::from_fn(|c| {
+                let base = f32::from(BASE[c]);
+                (base + (f32::from(self.color.0[c]) - base) * strength) as u8
+            });
+            Color::from_rgba8(r, g, b, if glass { GLASS_ALPHA[i] } else { 255 })
+        };
+        let mut tint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        if let Some(shader) = LinearGradient::new(
+            Point::from_xy(0.0, 0.0),
+            Point::from_xy(WIDTH * 0.6 * s, HEIGHT * s),
+            vec![
+                GradientStop::new(0.0, stop(0, 0.24)),
+                GradientStop::new(1.0, stop(1, 0.05)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            tint.shader = shader;
+        }
+        let (full_w, full_h) = (WIDTH * s, HEIGHT * s);
+        island::fill_rounded_rect(
+            &mut self.surface.pixmap,
+            &tint,
+            0.0,
+            0.0,
+            full_w,
+            full_h,
+            CORNER * s,
+        );
+        edge!(
+            0.0,
+            0.0,
+            WIDTH,
+            HEIGHT,
+            CORNER,
+            [255, 255, 255, 58],
+            s.max(1.0)
+        );
         if let Some(logo) = &self.logo {
             // Directo sobre el fondo, sin tesela: sobre una tesela clara el logo se ve recortado
             // y sobre una oscura se pierde su cinta pizarra.
@@ -316,30 +609,10 @@ impl Panel {
                 None,
             );
         }
-        rect!(
-            12.0,
-            76.0,
-            172.0,
-            HEIGHT - 88.0,
-            12.0,
-            [side_r, side_g, side_b, 255]
-        );
-        rect!(
-            WIDTH - 84.0,
-            18.0,
-            28.0,
-            28.0,
-            8.0,
-            [row_r, row_g, row_b, 255]
-        );
-        rect!(
-            WIDTH - 48.0,
-            18.0,
-            28.0,
-            28.0,
-            8.0,
-            [focus_r, focus_g, focus_b, 255]
-        );
+        rect!(12.0, 76.0, 172.0, HEIGHT - 88.0, 12.0, SIDEBAR);
+        edge!(12.0, 76.0, 172.0, HEIGHT - 88.0, 12.0, EDGE_LIGHT, 1.0);
+        rect!(WIDTH - 84.0, 18.0, 28.0, 28.0, 8.0, ROW);
+        rect!(WIDTH - 48.0, 18.0, 28.0, 28.0, 8.0, FOCUS);
         rect!(
             WIDTH - 75.0,
             32.0,
@@ -352,14 +625,7 @@ impl Panel {
         for (i, category) in self.categories.iter().enumerate() {
             let y = 88.0 + i as f32 * 42.0;
             if i == self.category {
-                rect!(
-                    20.0,
-                    y,
-                    156.0,
-                    36.0,
-                    9.0,
-                    [selected_r, selected_g, selected_b, 255]
-                );
+                rect!(20.0, y, 156.0, 36.0, 9.0, SELECTED);
             }
             if self.focus == i {
                 rect!(
@@ -390,6 +656,29 @@ impl Panel {
             if y < CONTENT_Y || y + row.height > CONTENT_BOTTOM {
                 continue;
             }
+            if let (Some(style), Item::Action { checked, .. }) = (row_style(&row.item), &row.item) {
+                let (x, w, h) = (row.x, row.w, row.height - 8.0);
+                let focused = focus_row == Some(index);
+                rect!(x, y, w, h, 12.0, if focused { FOCUS } else { ROW });
+                draw_style_preview(
+                    &mut self.surface.pixmap,
+                    style,
+                    self.color,
+                    ((x + 8.0) * s, (y + 8.0) * s, (w - 16.0) * s, 76.0 * s),
+                    s,
+                );
+                if *checked {
+                    let ring = [accent_r, accent_g, accent_b, 255];
+                    edge!(x, y, w, h, 12.0, ring, 2.0 * s);
+                } else {
+                    edge!(x, y, w, h, 12.0, EDGE_LIGHT, 1.0);
+                }
+                label!(style.name(), x + 4.0, y + 92.0, w - 8.0, *checked, 1.0);
+                if let Some(label) = labels.last_mut() {
+                    label.centered = true;
+                }
+                continue;
+            }
             if matches!(
                 row.item,
                 Item::Action { .. } | Item::Slider { .. } | Item::DeviceStatus { .. }
@@ -400,11 +689,7 @@ impl Panel {
                     WIDTH - CONTENT_X - 24.0,
                     row.height - 5.0,
                     9.0,
-                    if focus_row == Some(index) {
-                        [focus_r, focus_g, focus_b, 255]
-                    } else {
-                        [row_r, row_g, row_b, 255]
-                    }
+                    if focus_row == Some(index) { FOCUS } else { ROW }
                 );
             }
             match &row.item {
@@ -435,7 +720,7 @@ impl Panel {
                             if *checked {
                                 [toggle_r, toggle_g, toggle_b, 255]
                             } else {
-                                [TRACK[0], TRACK[1], TRACK[2], 255]
+                                TRACK
                             }
                         );
                         rect!(
@@ -448,6 +733,19 @@ impl Panel {
                                 let [r, g, b] = if *checked { KNOB_ON } else { KNOB };
                                 [r, g, b, 255]
                             }
+                        );
+                    } else if *id == crate::tray::CMD_ISLAND_COLOR {
+                        // Una muestra del color elegido.
+                        let [r, g, b] = self.color.0;
+                        rect!(WIDTH - 66.0, y + 9.5, 20.0, 20.0, 10.0, [r, g, b, 255]);
+                        edge!(
+                            WIDTH - 66.0,
+                            y + 9.5,
+                            20.0,
+                            20.0,
+                            10.0,
+                            [255, 255, 255, 120],
+                            s
                         );
                     } else {
                         label!(
@@ -470,14 +768,7 @@ impl Panel {
                     label!(text, CONTENT_X + 14.0, y + 8.0, 430.0, false, 1.0);
                     let width = WIDTH - CONTENT_X - 64.0;
                     let fraction = (*value - *min) as f32 / (*max - *min).max(1) as f32;
-                    rect!(
-                        CONTENT_X + 16.0,
-                        y + 46.0,
-                        width,
-                        4.0,
-                        2.0,
-                        [TRACK[0], TRACK[1], TRACK[2], 255]
-                    );
+                    rect!(CONTENT_X + 16.0, y + 46.0, width, 4.0, 2.0, TRACK);
                     rect!(
                         CONTENT_X + 16.0,
                         y + 46.0,
@@ -496,7 +787,11 @@ impl Panel {
                     );
                 }
                 Item::DeviceStatus {
-                    name, status, icon, ..
+                    name,
+                    status,
+                    icon,
+                    charge,
+                    ..
                 } => {
                     paint.set_color_rgba8(accent_r, accent_g, accent_b, 255);
                     island::draw_notice_icon(
@@ -507,8 +802,18 @@ impl Panel {
                         (y + 24.0) * s,
                         s * 0.7,
                     );
-                    label!(name, CONTENT_X + 48.0, y + 5.0, 405.0, false, 1.0);
-                    label!(status, CONTENT_X + 48.0, y + 26.0, 405.0, false, 0.65);
+                    let [r, g, b] = charge.color();
+                    paint.set_color_rgba8(r, g, b, 255);
+                    island::draw_notice_icon(
+                        &mut self.surface.pixmap,
+                        &paint,
+                        island::NoticeIcon::Battery(*charge),
+                        (WIDTH - 56.0) * s,
+                        (y + 25.5) * s,
+                        s,
+                    );
+                    label!(name, CONTENT_X + 48.0, y + 5.0, 370.0, false, 1.0);
+                    label!(status, CONTENT_X + 48.0, y + 26.0, 370.0, false, 0.65);
                 }
                 _ => {}
             }
@@ -593,7 +898,7 @@ pub enum Change {
 }
 
 /// Ventana independiente: permanece abierta al cambiar opciones y se libera por completo al cerrar.
-pub fn show<F>(categories: Vec<Category>, mut color: IslandColor, mut command: F) -> Result<()>
+pub fn show<F>(categories: Vec<Category>, color: IslandColor, mut command: F) -> Result<()>
 where
     F: FnMut(Change) -> (Vec<Category>, bool),
 {
@@ -656,6 +961,7 @@ where
         impl Drop for Close {
             fn drop(&mut self) {
                 WINDOW.store(0, Ordering::SeqCst);
+                GLASS.with_borrow_mut(LazyBackdrop::clear);
                 unsafe {
                     let _ = ReleaseCapture();
                     let _ = DestroyWindow(self.0);
@@ -667,6 +973,7 @@ where
         EVENTS.with_borrow_mut(|events| events.clear());
         let mut panel = Panel {
             hwnd,
+            color,
             surface,
             text,
             scale,
@@ -680,6 +987,8 @@ where
         };
         panel.render();
         let _ = ShowWindow(hwnd, SW_SHOW);
+        // Ya a la vista, con el desenfoque detrás.
+        panel.render();
         let _ = SetForegroundWindow(hwnd);
         let mut msg = MSG::default();
         'messages: loop {
@@ -745,7 +1054,7 @@ where
                         PickerAction::Continue => {}
                         PickerAction::Cancel => panel.picker = None,
                         PickerAction::Apply(selected) => {
-                            color = selected;
+                            panel.color = selected;
                             panel.picker = None;
                             panel.categories = command(Change::Color(selected)).0;
                         }
@@ -790,7 +1099,9 @@ where
                                 if top < CONTENT_Y || top + row.height > CONTENT_BOTTOM {
                                     continue;
                                 }
-                                if (top..top + row.height).contains(&y) {
+                                if (top..top + row.height).contains(&y)
+                                    && (row.x..row.x + row.w).contains(&x)
+                                {
                                     if let Some(i) =
                                         panel.selectable().iter().position(|r| *r == index)
                                     {
@@ -866,6 +1177,22 @@ where
                                         (value + 1).min(max)
                                     };
                                     id = Some(action + value as usize);
+                                } else if row_style(&panel.rows()[index].item).is_some() {
+                                    // Entre siluetas, a los lados.
+                                    let next = if key == 0x25 {
+                                        index.wrapping_sub(1)
+                                    } else {
+                                        index + 1
+                                    };
+                                    let rows = panel.rows();
+                                    if rows.get(next).is_some_and(|r| row_style(&r.item).is_some())
+                                    {
+                                        panel.focus = if key == 0x25 {
+                                            panel.focus - 1
+                                        } else {
+                                            panel.focus + 1
+                                        };
+                                    }
                                 }
                             }
                         }
@@ -891,7 +1218,7 @@ where
                     panel.categories = command(Change::Refresh).0;
                 }
                 if id == Some(crate::tray::CMD_ISLAND_COLOR) {
-                    panel.picker = Some(Picker::new(color));
+                    panel.picker = Some(Picker::new(panel.color));
                 } else if let Some(id) = id {
                     let (categories, close) = command(Change::Activate(id));
                     if close {
@@ -912,6 +1239,47 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Las siluetas van en una sola fila, una al lado de la otra, sin salirse ni pisarse, y lo
+    /// que sigue empieza debajo.
+    #[test]
+    fn los_disenos_se_eligen_por_su_silueta_en_una_fila() {
+        let base = (0..100_000)
+            .find(|&id| crate::tray::style_of(id).is_some())
+            .unwrap();
+        let mut items = vec![Item::Group {
+            label: "Diseño".into(),
+            items: (0..IslandStyle::ALL.len())
+                .map(|i| Item::Action {
+                    id: base + i,
+                    label: String::new(),
+                    checked: i == 0,
+                })
+                .collect(),
+        }];
+        items.push(Item::Label("Después".into()));
+        let rows = rows(&items);
+        let tiles: Vec<_> = rows
+            .iter()
+            .filter(|r| row_style(&r.item).is_some())
+            .collect();
+        assert_eq!(tiles.len(), IslandStyle::ALL.len());
+        for pair in tiles.windows(2) {
+            assert_eq!(pair[0].top, pair[1].top);
+            assert!(pair[0].x + pair[0].w < pair[1].x);
+        }
+        let last = tiles.last().unwrap();
+        assert!(last.x + last.w <= CONTENT_X + ROW_W + 0.01);
+        assert_eq!(rows.last().unwrap().top, last.top + TILE_H);
+        // Cada silueta se distingue de las demás.
+        let mut seen = std::collections::HashSet::new();
+        for style in IslandStyle::ALL {
+            let mut pixmap = Pixmap::new(120, 80).unwrap();
+            let area = (4.0, 2.0, 112.0, 76.0);
+            draw_style_preview(&mut pixmap, style, IslandColor::default(), area, 1.0);
+            assert!(seen.insert(pixmap.data().to_vec()), "{style:?}");
+        }
+    }
 
     #[test]
     fn grupos_se_integran_sin_duplicar_titulos_y_conservan_las_acciones() {
