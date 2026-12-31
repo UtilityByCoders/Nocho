@@ -68,6 +68,49 @@ impl Volume {
         }
     }
 
+    /// Controles de volumen de la app `app_id`; vacío si no se encontró su sonido.
+    pub fn app_controls(&self, app_id: &str) -> Vec<ISimpleAudioVolume> {
+        process_name(app_id)
+            .and_then(|wanted| self.app_sessions(&wanted).ok())
+            .unwrap_or_default()
+    }
+
+    /// Nivel de esos controles (de 0 a 1) o, si no hay ninguno, el volumen general.
+    pub fn level(&self, controls: &[ISimpleAudioVolume]) -> Option<f32> {
+        unsafe {
+            match controls.first() {
+                Some(control) => control.GetMasterVolume().ok(),
+                None => {
+                    let endpoint: IAudioEndpointVolume =
+                        self.device().ok()?.Activate(CLSCTX_ALL, None).ok()?;
+                    endpoint.GetMasterVolumeLevelScalar().ok()
+                }
+            }
+        }
+    }
+
+    /// Fija el nivel de esos controles o, si no hay ninguno, el volumen general. Como al subir
+    /// con la rueda, un nivel mayor que 0 quita el silencio.
+    pub fn set_level(&self, controls: &[ISimpleAudioVolume], level: f32) -> Result<()> {
+        let level = level.clamp(0.0, 1.0);
+        unsafe {
+            for control in controls {
+                control.SetMasterVolume(level, std::ptr::null())?;
+                if level > 0.0 {
+                    control.SetMute(false, std::ptr::null())?;
+                }
+            }
+            if controls.is_empty() {
+                let endpoint: IAudioEndpointVolume = self.device()?.Activate(CLSCTX_ALL, None)?;
+                endpoint.SetMasterVolumeLevelScalar(level, std::ptr::null())?;
+                if level > 0.0 {
+                    endpoint.SetMute(false, std::ptr::null())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Controles de volumen de las sesiones de audio cuyo proceso se llama `wanted`. Se buscan
     /// en todas las salidas activas: la app puede tener asignada una que no es la predeterminada.
     fn app_sessions(&self, wanted: &str) -> Result<Vec<ISimpleAudioVolume>> {
