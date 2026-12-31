@@ -608,7 +608,7 @@ impl Projector {
         let [ar, ag, ab] = frame.accent;
         let cy = y + band + (h - band) / 2.0;
         match style {
-            IslandStyle::Card | IslandStyle::Mini | IslandStyle::Cover | IslandStyle::Lyrics => {
+            IslandStyle::Card | IslandStyle::Cover => {
                 // La línea de reposo, ensanchada: el avance arriba de todo.
                 paint.set_color_rgba8(255, 255, 255, 40);
                 fill_rounded_rect(pixmap, &paint, x, y, w, band, 0.0);

@@ -790,10 +790,26 @@ impl App {
         })
     }
 
+    /// En Portada, al cambiar de canción con la letra a la vista, la tarjeta conserva la forma
+    /// mientras llega la nueva: si no, volvería a la carátula y otra vez a la letra.
+    fn awaiting_lyrics(&self) -> bool {
+        self.settings.island_style.tinted()
+            && self.lyrics_spring.target() == 1.0
+            && self.media.as_ref().is_some_and(|m| {
+                self.lyrics_pending
+                    .contains(&lyrics::key(&m.title, &m.artist))
+            })
+    }
+
+    /// Se ve el botón de letra. En Portada está siempre: es la forma de activarla.
+    fn lyrics_button(&self) -> bool {
+        self.has_current_lyrics() || self.settings.island_style.tinted()
+    }
+
     fn sync_lyrics_expansion(&mut self) {
         let expanded = self.page == workspace::Page::Music
-            && self.settings.island_lyrics()
-            && self.has_current_lyrics();
+            && self.settings.lyrics_island
+            && (self.has_current_lyrics() || self.awaiting_lyrics());
         let target = if expanded { 1.0 } else { 0.0 };
         if self.lyrics_spring.target() != target {
             self.lyrics_spring.set_target(target);
@@ -854,6 +870,7 @@ impl App {
         if found.failed {
             // No se guarda como "sin letra": se vuelve a pedir cuando haya red.
             self.lyrics_retry = Some((found.key, Instant::now() + LYRICS_RETRY));
+            self.sync_lyrics_expansion();
             self.redraw();
             return;
         }
@@ -1696,7 +1713,7 @@ impl App {
     /// Clic en un botón: manda la orden a la app y anima el botón.
     fn press(&mut self, button: Button) {
         if button == Button::Lyrics {
-            if !self.has_current_lyrics() {
+            if !self.lyrics_button() {
                 return;
             }
             // El botón está en la isla expandida: cambia la letra de la isla, no la del proyector.
@@ -2112,7 +2129,7 @@ impl App {
             media.timeline.is_some(),
             media.sessions.1 > 1,
             self.update.is_some(),
-            self.has_current_lyrics(),
+            self.lyrics_button(),
             (media.shuffle.is_some(), media.repeat.is_some()),
             x,
             y,
@@ -2568,6 +2585,7 @@ impl App {
                 ..island::Indicators::default()
             }),
             output: self.media.is_some() && self.audio_device.is_some(),
+            lyrics: self.lyrics_spring.value,
             sending: share.as_ref().is_some_and(|s| s.sending),
             failed: share.as_ref().is_some_and(|s| s.failed.is_some()),
             dragging: share.as_ref().is_some_and(|s| s.drag.is_some()),
@@ -2685,7 +2703,7 @@ impl App {
         let follow_voice = self.settings.lyrics_voice
             && playing
             && self.has_current_lyrics()
-            && ((self.settings.island_lyrics() && show_island_lyrics)
+            && ((self.settings.lyrics_island && show_island_lyrics)
                 || (self.settings.lyrics_projector
                     && self.spring.value < 0.4
                     && !self.hidden_by_fullscreen()));
@@ -2717,8 +2735,8 @@ impl App {
                 .map(|t| self.dragging.unwrap_or_else(|| t.progress(m.playing))),
             sessions: m.sessions,
             cover_hovered: self.cover_hovered,
-            lyrics_active: self.settings.lyrics_island && self.has_current_lyrics(),
-            lyrics_available: self.has_current_lyrics(),
+            lyrics_active: self.settings.lyrics_island && self.lyrics_button(),
+            lyrics_available: self.lyrics_button(),
             shuffle: m.shuffle,
             repeat: m.repeat,
         });
@@ -2902,9 +2920,12 @@ impl App {
                 hovered: self.workspace_hover,
             },
             notice.map(|n| (&n.view, notice_text_w)),
-            cover.map(|c| match self.settings.island_style {
-                settings::IslandStyle::Cover => c.large.as_ref(),
-                _ => c.image.as_ref(),
+            cover.map(|c| {
+                if island::large_cover(shape) {
+                    c.large.as_ref()
+                } else {
+                    c.image.as_ref()
+                }
             }),
             media
                 .and_then(|m| m.app_icon.as_ref())
@@ -3067,7 +3088,7 @@ impl App {
                 }
                 lyrics::line_at(lines, secs)
             })
-        } else if self.visible && playing && show_island_lyrics && self.settings.island_lyrics() {
+        } else if self.visible && playing && show_island_lyrics && self.settings.lyrics_island {
             if let Some(m) = &self.media {
                 if let (Some(lines), Some(t)) = (
                     self.lyrics.get(&lyrics::key(&m.title, &m.artist)),
@@ -3164,13 +3185,15 @@ impl App {
             self.projector = None;
         }
 
-        // La tarjeta de la letra queda en dos filas si no la hay: el subtítulo dice por qué.
+        // Con la letra activada, Portada sigue mostrando la carátula si no la hay: el subtítulo
+        // dice por qué.
         let missing_lyrics = self
             .media
             .as_ref()
             .filter(|_| {
-                self.settings.island_style == settings::IslandStyle::Lyrics
+                self.settings.island_style.tinted()
                     && self.settings.lyrics_island
+                    && self.lyrics_spring.target() == 0.0
                     && !self.has_current_lyrics()
             })
             .map(|m| {
@@ -3385,7 +3408,7 @@ fn layout_for(monitor: HMONITOR, offset_x: i32) -> Result<(Surface, u32, POINT, 
 
 /// Escalones para que el mapa de bits no se reasigne en cada cuadro de la animación.
 fn surface_height(required: u32, scale: f32, max_height: u32) -> u32 {
-    // 356 es lo que piden la tarjeta, el notch y la burbuja; solo Portada y Letra pasan de ahí.
+    // 356 es lo que piden la tarjeta, el notch y la burbuja; solo Portada pasa de ahí.
     [16.0, 64.0, 112.0, 356.0]
         .into_iter()
         .map(|logical| (logical * scale).ceil() as u32)
@@ -4512,7 +4535,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         true
                     }
                     Command::IslandStyle(style) => {
-                        settings.choose_style(style);
+                        settings.island_style = style;
                         settings.save();
                         with_app(|app| app.apply_settings(settings.clone()));
                         true
@@ -4641,7 +4664,7 @@ mod tests {
                 .and_then(|value| value.parse::<usize>().ok())
                 .and_then(|i| settings::IslandStyle::ALL.get(i).copied())
             {
-                settings.choose_style(style);
+                settings.island_style = style;
                 settings.translucent = true;
             }
             let mut app = App::new(hwnd, monitors::find(""), settings).unwrap();
@@ -4848,6 +4871,25 @@ mod tests {
                     words: Vec::new(),
                 }],
             });
+            assert_eq!(app.lyrics_spring.target(), 1.0);
+            // Otra canción cuya letra todavía se busca: Portada conserva la forma; la tarjeta no.
+            let mut next = media.clone();
+            next.title = "Otra prueba".into();
+            let next_key = lyrics::key(&next.title, &next.artist);
+            app.lyrics_pending.insert(next_key.clone());
+            app.settings.island_style = settings::IslandStyle::Cover;
+            app.set_media(Some(next));
+            assert_eq!(app.lyrics_spring.target(), 1.0);
+            app.set_lyrics(lyrics::Lyrics {
+                key: next_key,
+                failed: false,
+                lines: Vec::new(),
+            });
+            assert_eq!(app.lyrics_spring.target(), 0.0, "sin letra, la carátula");
+            assert!(app.lyrics_button(), "el botón de letra sigue en Portada");
+            app.settings.island_style = settings::IslandStyle::Card;
+            assert!(!app.lyrics_button());
+            app.set_media(Some(media.clone()));
             assert_eq!(app.lyrics_spring.target(), 1.0);
             app.select_page(workspace::Page::Share);
             assert_eq!(app.lyrics_spring.target(), 0.0);
@@ -5617,6 +5659,7 @@ mod tests {
                         empty_music: !case.media,
                         indicators_w: island::indicators_width(indicators),
                         output: case.media,
+                        lyrics: shape.lyrics,
                         sending: case.share.sending,
                         failed: case.share.failed.is_some(),
                         dragging: case.share.drag.is_some(),

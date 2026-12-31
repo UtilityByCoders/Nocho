@@ -92,6 +92,8 @@ pub struct Layout {
     pub indicators_w: f32,
     /// Se puede elegir la salida de audio de la app que suena.
     pub output: bool,
+    /// Avance de la letra (`island::Shape::lyrics`): en Portada mueve la salida de audio.
+    pub lyrics: f32,
     pub sending: bool,
     pub failed: bool,
     pub dragging: bool,
@@ -161,8 +163,8 @@ fn bubble() -> bool {
     island::style() == crate::settings::IslandStyle::Bubble
 }
 
-/// El reproductor de las tarjetas teñidas (Mini, Portada y Letra): sin pestañas; de la cabecera
-/// solo queda el botón de la salida de audio, donde lo pone cada diseño.
+/// El reproductor del diseño Portada: sin pestañas; de la cabecera solo queda el botón de
+/// la salida de audio.
 fn plain_player(layout: &Layout) -> bool {
     island::style().tinted() && layout.page == Page::Music && !layout.empty_music
 }
@@ -260,8 +262,8 @@ fn header_right(layout: &Layout) -> f32 {
 
 /// Botón de la salida de audio, en la cabecera de la música.
 fn output_rect(layout: &Layout) -> [f32; 4] {
-    if let Some(rect) = island::tinted_output().filter(|_| plain_player(layout)) {
-        return rect;
+    if plain_player(layout) {
+        return island::tinted_output(layout.lyrics).0;
     }
     let right = header_right(layout);
     let [tx, _, tw, _] = tabs_rect(layout.page);
@@ -809,6 +811,7 @@ pub fn draw(
 /// con el nombre. Espera a que la tarjeta crezca hasta ella.
 fn draw_plain_output(c: &mut Canvas, view: &View, height: f32, hovered: bool) {
     let rect @ [x, y, w, h] = output_rect(&view.layout);
+    c.alpha *= island::tinted_output(view.layout.lyrics).1;
     c.alpha *= ((height - y - h) / 10.0).clamp(0.0, 1.0);
     c.fill(WHITE, if hovered { 52.0 } else { 28.0 }, rect, h / 2.0);
     if w > h {

@@ -420,24 +420,19 @@ fn build_settings_items(state: &MenuState) -> Vec<Item> {
         "Activar desenfoque",
         settings.translucent,
     )];
-    let mut styles: Vec<Item> = crate::settings::IslandStyle::ALL
-        .iter()
-        .enumerate()
-        .map(|(i, &style)| {
-            action(
-                CMD_ISLAND_STYLE + i,
-                style.name(),
-                settings.island_style == style,
-            )
-        })
-        .collect();
-    // La letra se pide a internet: se dice antes de elegir el diseño que la activa.
-    styles.push(Item::Label(
-        "Letra activa la búsqueda en lrclib.net".to_string(),
-    ));
     items.push(Item::Group {
         label: format!("Diseño de la isla: {}", settings.island_style.name()),
-        items: styles,
+        items: crate::settings::IslandStyle::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &style)| {
+                action(
+                    CMD_ISLAND_STYLE + i,
+                    style.name(),
+                    settings.island_style == style,
+                )
+            })
+            .collect(),
     });
     items.push(action(
         CMD_ISLAND_COLOR,
@@ -1257,7 +1252,7 @@ mod settings_tests {
                     Some(Command::ToggleLyricsProjector) => state.settings.lyrics_projector ^= true,
                     Some(Command::ToggleLyricsVoice) => state.settings.lyrics_voice ^= true,
                     Some(Command::BlurRadius(value)) => state.settings.blur_radius = value,
-                    Some(Command::IslandStyle(style)) => state.settings.choose_style(style),
+                    Some(Command::IslandStyle(style)) => state.settings.island_style = style,
                     Some(Command::Timer(minutes)) => {
                         state.timer = Some(format!("Temporizador · quedan {minutes}:00"))
                     }

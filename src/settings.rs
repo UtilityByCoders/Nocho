@@ -34,43 +34,30 @@ pub enum IslandStyle {
     Notch,
     /// Píldora negra flotante que, en reposo, muestra lo que suena.
     Bubble,
-    // Tarjetas teñidas con el color de la carátula; en reposo, la línea del borde. Se guarda la
-    // posición en el registro: los diseños nuevos van siempre al final.
-    /// Cuadrada y pequeña: carátula, título y controles.
-    Mini,
-    /// Carátula grande arriba y todos los controles debajo.
+    // Se guarda la posición en el registro: los diseños nuevos van siempre al final.
+    /// Tarjeta teñida con el color de la carátula, que se ve en grande; con la letra activada,
+    /// los versos ocupan su lugar. En reposo, la línea del borde.
     Cover,
-    /// La letra sincronizada, grande, ocupa la tarjeta.
-    Lyrics,
 }
 
 impl IslandStyle {
-    pub const ALL: [Self; 6] = [
-        Self::Card,
-        Self::Notch,
-        Self::Bubble,
-        Self::Mini,
-        Self::Cover,
-        Self::Lyrics,
-    ];
+    pub const ALL: [Self; 4] = [Self::Card, Self::Notch, Self::Bubble, Self::Cover];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Card => "Tarjeta",
             Self::Notch => "Notch",
             Self::Bubble => "Burbuja",
-            Self::Mini => "Mini",
             Self::Cover => "Portada",
-            Self::Lyrics => "Letra",
         }
     }
 
     /// Tarjeta con el fondo teñido por la carátula, sin pestañas: solo el reproductor.
     pub fn tinted(self) -> bool {
-        matches!(self, Self::Mini | Self::Cover | Self::Lyrics)
+        self == Self::Cover
     }
 
-    /// Diseño que manda en reposo: las tarjetas teñidas descansan como la tarjeta.
+    /// Diseño que manda en reposo: la tarjeta teñida descansa como la tarjeta.
     pub fn resting(self) -> Self {
         if self.tinted() {
             Self::Card
@@ -271,22 +258,9 @@ impl Settings {
         write_dword(w!("BlurRadius"), self.blur_radius);
     }
 
-    /// Cambia el diseño. El de la letra no sirve sin ella: al elegirlo queda activada.
-    pub fn choose_style(&mut self, style: IslandStyle) {
-        self.island_style = style;
-        if style == IslandStyle::Lyrics {
-            self.lyrics_island = true;
-        }
-    }
-
-    /// La letra se ve dentro de la isla abierta: está activada y el diseño tiene lugar para ella.
-    pub fn island_lyrics(&self) -> bool {
-        self.lyrics_island && !matches!(self.island_style, IslandStyle::Mini | IslandStyle::Cover)
-    }
-
     /// Alguna de las dos letras se va a mostrar: hay que pedirla.
     pub fn lyrics(&self) -> bool {
-        self.island_lyrics() || self.lyrics_projector
+        self.lyrics_island || self.lyrics_projector
     }
 }
 
@@ -401,20 +375,5 @@ mod tests {
         assert_eq!(IslandStyle::Notch as u32, 1);
         assert_eq!(IslandStyle::Bubble as u32, 2);
         assert_eq!(IslandStyle::from_u32(99), IslandStyle::Card);
-    }
-
-    #[test]
-    fn la_letra_solo_se_pide_si_se_va_a_ver() {
-        let mut settings = Settings::load();
-        settings.lyrics_island = false;
-        settings.lyrics_projector = false;
-        settings.choose_style(IslandStyle::Cover);
-        assert!(!settings.lyrics());
-        settings.choose_style(IslandStyle::Lyrics);
-        assert!(settings.lyrics_island && settings.lyrics());
-        settings.choose_style(IslandStyle::Mini);
-        assert!(!settings.lyrics());
-        settings.lyrics_projector = true;
-        assert!(settings.lyrics());
     }
 }

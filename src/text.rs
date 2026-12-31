@@ -575,7 +575,11 @@ impl TextRenderer {
                                 line,
                                 (lx, cy - 10.0 * s, lw, 24.0 * s),
                                 1.0,
-                                (0.55, 0.55, 0.60, a * 0.8),
+                                if lyrics.tall {
+                                    (0.84, 0.84, 0.86, a)
+                                } else {
+                                    (0.55, 0.55, 0.60, a * 0.8)
+                                },
                                 None,
                             );
                         }
