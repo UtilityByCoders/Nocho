@@ -91,6 +91,8 @@ pub enum Item {
         status: String,
         icon: crate::island::NoticeIcon,
         connection: crate::island::NoticeIcon,
+        /// Se dibuja como una pila en la fila.
+        charge: crate::island::Charge,
     },
     /// Deslizador continuo; el comando emitido es `id + value` (ambos límites incluidos).
     Slider {
@@ -118,6 +120,8 @@ const CHILD_INDENT: f32 = 14.0;
 const RIGHT: f32 = 30.0;
 const DEVICE_ICON_SPACE: f32 = 24.0;
 const DEVICE_STATUS_GAP: f32 = 10.0;
+/// Lugar de la pila con la carga, entre el estado y la conexión.
+const DEVICE_BATTERY_SPACE: f32 = 26.0;
 const RADIUS: f32 = 14.0;
 const ROW_RADIUS: f32 = 8.0;
 const MIN_W: f32 = 190.0;
@@ -306,6 +310,7 @@ enum Entry {
         status: usize,
         icon: crate::island::NoticeIcon,
         connection: crate::island::NoticeIcon,
+        charge: crate::island::Charge,
     },
 }
 
@@ -339,6 +344,7 @@ enum RowKind {
         status: usize,
         icon: crate::island::NoticeIcon,
         connection: crate::island::NoticeIcon,
+        charge: crate::island::Charge,
     },
     Separator,
     /// `index` = posición del grupo entre las opciones de primer nivel.
@@ -1268,11 +1274,13 @@ fn build(
                 status,
                 icon,
                 connection,
+                charge,
             } => Entry::DeviceStatus {
                 text: add(dwrite, font, name, texts),
                 status: add(dwrite, label_font, status, texts),
                 icon: *icon,
                 connection: *connection,
+                charge: *charge,
             },
         })
         .collect()
@@ -1315,6 +1323,7 @@ fn text_width(entries: &[Entry], texts: &[Text], scale: f32, child: bool) -> f32
                     + RIGHT
                     + DEVICE_ICON_SPACE
                     + DEVICE_STATUS_GAP
+                    + DEVICE_BATTERY_SPACE
             }
         })
         .fold(0.0, f32::max)
@@ -1402,11 +1411,13 @@ fn relayout(st: &mut State) {
                 status,
                 icon,
                 connection,
+                charge,
             } => push(
                 RowKind::DeviceStatus {
                     status: *status,
                     icon: *icon,
                     connection: *connection,
+                    charge: *charge,
                 },
                 Some(*text),
                 false,
@@ -1547,7 +1558,10 @@ fn render(st: &mut State) {
                 }
                 let cx = w - (PAD + RIGHT / 2.0) * s;
                 if let RowKind::DeviceStatus {
-                    icon, connection, ..
+                    icon,
+                    connection,
+                    charge,
+                    ..
                 } = kind
                 {
                     paint.set_color_rgba8(235, 235, 240, 235);
@@ -1561,6 +1575,16 @@ fn render(st: &mut State) {
                     );
                     paint.set_color_rgba8(173, 193, 220, 240);
                     crate::island::draw_notice_icon(pixmap, &paint, connection, cx, cy, 0.72 * s);
+                    let [r, g, b] = charge.color();
+                    paint.set_color_rgba8(r, g, b, 255);
+                    crate::island::draw_notice_icon(
+                        pixmap,
+                        &paint,
+                        crate::island::NoticeIcon::Battery(charge),
+                        cx - DEVICE_BATTERY_SPACE * s,
+                        cy,
+                        0.8 * s,
+                    );
                 }
                 if let RowKind::Slider {
                     value, min, max, ..
@@ -1709,10 +1733,11 @@ fn render(st: &mut State) {
                 }
                 let mut name_clip = clip;
                 if let Some(status) = status {
-                    let status_x = (clip.right - status.w).max(x);
+                    let status_x = (clip.right - DEVICE_BATTERY_SPACE * s - status.w).max(x);
                     name_clip.right = status_x - DEVICE_STATUS_GAP * s;
                     let status_clip = D2D_RECT_F {
                         left: status_x,
+                        right: clip.right - DEVICE_BATTERY_SPACE * s,
                         ..clip
                     };
                     let status_y = row.y * s + (row.h * s - status.h) / 2.0;
@@ -2432,12 +2457,20 @@ mod tests {
                             status: "78 %".into(),
                             icon: crate::island::NoticeIcon::Mouse,
                             connection: crate::island::NoticeIcon::Wireless,
+                            charge: crate::island::Charge {
+                                percent: Some(78),
+                                charging: false,
+                            },
                         },
                         Item::DeviceStatus {
                             name: "Audífonos inalámbricos".into(),
                             status: "95 % · Cargando".into(),
                             icon: crate::island::NoticeIcon::Audio,
                             connection: crate::island::NoticeIcon::Bluetooth,
+                            charge: crate::island::Charge {
+                                percent: Some(95),
+                                charging: true,
+                            },
                         },
                         nested(),
                     ],

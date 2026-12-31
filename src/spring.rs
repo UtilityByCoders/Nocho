@@ -66,11 +66,42 @@ impl Spring {
         }
         !settled
     }
+
+    /// Como `step`, pero al llegar a 0 cuando ese es el destino se queda ahí, sin rebote: lo que
+    /// ya salió de la pantalla no vuelve a asomarse.
+    pub fn step_stopping_at_zero(&mut self, dt: f32) -> bool {
+        let moving = self.step(dt);
+        if self.target == 0.0 && self.value <= 0.0 {
+            self.reset(0.0);
+            return false;
+        }
+        moving
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Spring;
+
+    /// La isla se esconde sin volver a asomar su borde, y al aparecer sí rebota.
+    #[test]
+    fn escondida_no_vuelve_a_asomarse() {
+        let mut s = Spring::new(1.0, 300.0, 14.0);
+        s.set_target(0.0);
+        let mut hidden = false;
+        for _ in 0..240 {
+            s.step_stopping_at_zero(1.0 / 60.0);
+            assert!(!hidden || s.value == 0.0, "se asoma: {}", s.value);
+            hidden |= s.value == 0.0;
+        }
+        assert!(hidden);
+        s.set_target(1.0);
+        let highest = (0..60).fold(0.0f32, |high, _| {
+            s.step_stopping_at_zero(1.0 / 60.0);
+            high.max(s.value)
+        });
+        assert!(highest > 1.0);
+    }
 
     /// Con el resorte de encoger (el de `main.rs`), la isla baja de 1 a 0 sin pasarse de largo
     /// y en menos de un segundo.

@@ -1,4 +1,4 @@
-//! Proyector de la letra con la isla escondida: una píldora negra unida a lo que queda en el
+//! Proyector de la letra con la isla escondida: una píldora unida a lo que queda en el
 //! borde, con el verso que se canta. En la tarjeta cuelga de la línea, que se ensancha y lleva
 //! el avance arriba; en el notch y la burbuja el verso va dentro de su píldora de reposo, entre
 //! la carátula y las barras.
@@ -96,6 +96,8 @@ pub struct Frame<'a> {
     pub cover: Option<&'a Pixmap>,
     /// Color de la carátula: el avance, las barras y lo ya cantado.
     pub accent: [u8; 3],
+    /// Color de la isla: el fondo.
+    pub color: crate::settings::IslandColor,
     pub progress: Option<f32>,
     pub playing: bool,
 }
@@ -132,12 +134,29 @@ pub struct Projector {
     last_frame: Instant,
     backdrop: crate::backdrop::LazyBackdrop,
     blur_radius: u32,
-    drawn: Option<([f32; 11], bool)>,
+    drawn: Option<([f32; 12], bool)>,
     position: Option<(i32, i32)>,
     /// Píldora en pantalla (x, y, ancho, alto), para saber si el mouse está cerca.
     rect: Option<(f32, f32, f32, f32)>,
     #[cfg(test)]
     frames_drawn: u64,
+}
+
+/// Contorno abierto de la píldora de la tarjeta: baja por un lado, redondea las esquinas de abajo
+/// y sube por el otro, sin cruzar la línea del avance.
+fn hanging_border(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    const KAPPA: f32 = 0.552_284_8;
+    let r = r.min(w / 2.0).min(h).max(0.0);
+    let k = r * (1.0 - KAPPA);
+    let (x1, y1) = (x + w, y + h);
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(x, y);
+    pb.line_to(x, y1 - r);
+    pb.cubic_to(x, y1 - k, x + k, y1, x + r, y1);
+    pb.line_to(x1 - r, y1);
+    pb.cubic_to(x1 - k, y1, x1, y1 - k, x1, y1 - r);
+    pb.line_to(x1, y);
+    pb.finish()
 }
 
 impl Projector {
@@ -437,7 +456,7 @@ impl Projector {
         } else {
             PAD_X * s
         };
-        match crate::island::style() {
+        match crate::island::style().resting() {
             IslandStyle::Card => (PAD_X * s, PAD_X * s),
             _ if cover => ((8.0 + COVER + 10.0) * s, right),
             _ => (PAD_X * s, right),
@@ -464,7 +483,8 @@ impl Projector {
 
     fn draw(&mut self, fade: f32, frame: &Frame) {
         let s = self.scale;
-        let style = crate::island::style();
+        // Las tarjetas teñidas descansan en la línea, como la tarjeta.
+        let style = crate::island::style().resting();
         let (sw, sh) = (self.surface.width as f32, self.surface.height as f32);
         let band = if style == IslandStyle::Card {
             BAND_H * s
@@ -550,6 +570,7 @@ impl Projector {
                     .map_or(0.0, |c| c.data().as_ptr() as usize as f32),
                 f32::from(u8::from(style == IslandStyle::Bubble)) + 2.0 * band,
                 frame.accent.iter().map(|&c| f32::from(c)).sum(),
+                frame.color.rgb() as f32,
             ],
             translucent,
         );
@@ -583,31 +604,35 @@ impl Projector {
             anti_alias: true,
             ..Default::default()
         };
-        if translucent {
-            paint.set_color_rgba8(20, 20, 24, 100);
-        } else {
-            paint.set_color_rgba8(0, 0, 0, 255);
-        }
-        // La tarjeta y el notch van pegados al borde, con las orejas que los funden con él; la
-        // burbuja flota.
-        let shape = if style == IslandStyle::Bubble {
-            rounded_rect_path(x, y, w, h, r)
-        } else {
-            notch_path(x, y, w, h, r, NOTCH_EAR.0 * s)
+        let body = frame.color.body();
+        let [r8, g8, b8] = body;
+        paint.set_color_rgba8(r8, g8, b8, if translucent { 140 } else { 255 });
+        // La burbuja flota; el notch se funde con el borde con sus orejas, y la tarjeta cuelga
+        // recta de la línea del avance, que ocupa todo su ancho.
+        let shape = match style {
+            IslandStyle::Bubble => rounded_rect_path(x, y, w, h, r),
+            IslandStyle::Notch => notch_path(x, y, w, h, r, NOTCH_EAR.0 * s),
+            _ => notch_path(x, y, w, h, r, 0.0),
         };
         if let Some(path) = &shape {
             pixmap.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
         }
         if style == IslandStyle::Bubble || translucent {
             paint.set_color_rgba8(255, 255, 255, 30);
-            if let Some(border) = rounded_rect_path(x + 0.5, y + 0.5, w - 1.0, h - 1.0, r - 0.5) {
+            let border = if style == IslandStyle::Bubble {
+                rounded_rect_path(x + 0.5, y + 0.5, w - 1.0, h - 1.0, r - 0.5)
+            } else {
+                // Sin contorno arriba: ahí está la línea, y uno redondeado la cruzaría.
+                hanging_border(x + 0.5, y + band, w - 1.0, h - band - 0.5, r - 0.5)
+            };
+            if let Some(border) = border {
                 stroke_path(pixmap, &paint, &border, 1.0);
             }
         }
         let [ar, ag, ab] = frame.accent;
         let cy = y + band + (h - band) / 2.0;
         match style {
-            IslandStyle::Card => {
+            IslandStyle::Card | IslandStyle::Cover => {
                 // La línea de reposo, ensanchada: el avance arriba de todo.
                 paint.set_color_rgba8(255, 255, 255, 40);
                 fill_rounded_rect(pixmap, &paint, x, y, w, band, 0.0);
@@ -737,7 +762,7 @@ impl Projector {
                     if !translucent && !verse.instrumental && verse.w > area.1 {
                         let left_fade = self.offset > 0.5;
                         let right_fade = self.offset < verse.w - area.1 - 0.5;
-                        self.edge_fades(&clip, left_fade, right_fade);
+                        self.edge_fades(&clip, left_fade, right_fade, body);
                     }
                     text_drawn = ok && self.target.EndDraw(None, None).is_ok();
                 }
@@ -864,26 +889,17 @@ impl Projector {
 
     /// Degradados del color de la píldora sobre los bordes del texto, para que un verso largo
     /// no quede cortado en seco.
-    unsafe fn edge_fades(&self, clip: &D2D_RECT_F, left: bool, right: bool) {
+    unsafe fn edge_fades(&self, clip: &D2D_RECT_F, left: bool, right: bool, body: [u8; 3]) {
+        let [r, g, b] = body.map(|c| f32::from(c) / 255.0);
         let fade = EDGE_FADE * self.scale;
         let stops = [
             D2D1_GRADIENT_STOP {
                 position: 0.0,
-                color: D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                },
+                color: D2D1_COLOR_F { r, g, b, a: 1.0 },
             },
             D2D1_GRADIENT_STOP {
                 position: 1.0,
-                color: D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.0,
-                },
+                color: D2D1_COLOR_F { r, g, b, a: 0.0 },
             },
         ];
         let Ok(collection) = self.target.CreateGradientStopCollection(
@@ -1059,6 +1075,7 @@ mod tests {
             blur_radius: 16,
             cover: None,
             accent: [240, 160, 112],
+            color: crate::settings::IslandColor::default(),
             progress: Some(0.4),
             playing: true,
         }

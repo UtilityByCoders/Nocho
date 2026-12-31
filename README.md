@@ -50,10 +50,10 @@ Requiere Windows 10 (versión 1809 o posterior) u 11, de 64 bits.
 
 ### Seguir la letra
 
-Nocho busca la letra sincronizada de la canción y la muestra de dos formas, que puedes activar por separado en **Configuración → Música y letra**:
+Nocho busca la letra sincronizada de la canción y la muestra de dos formas, que puedes activar por separado en **Configuración → Música y letra** (en el diseño **Portada**, la primera también con el botón de letra de la tarjeta):
 
 - **Con la isla abierta**: la letra corre como un carrusel al costado de los controles, resaltando lo que se va cantando.
-- **Con la isla escondida**: el verso que se canta aparece en una píldora negra unida al borde. En la tarjeta cuelga de la línea; en el notch y la burbuja va dentro de su píldora, entre la carátula y las barras. Lo cantado toma el color de la carátula, un verso largo avanza con la voz y en las partes sin voz se ve cuánto falta para el próximo verso. Si acercas el puntero se aclara para dejar ver lo de abajo, y los clics la atraviesan.
+- **Con la isla escondida**: el verso que se canta aparece en una píldora del color de la isla, unida al borde. En la tarjeta cuelga recta de la línea del avance; en el notch y la burbuja va dentro de su píldora, entre la carátula y las barras. Lo cantado toma el color de la carátula, un verso largo avanza con la voz y en las partes sin voz se ve cuánto falta para el próximo verso. Si acercas el puntero se aclara para dejar ver lo de abajo, y los clics la atraviesan.
 
 Funciona con las apps que informan el avance de la canción, como Spotify. La letra viene de [LRCLIB](https://lrclib.net).
 
@@ -86,8 +86,9 @@ Las conexiones van cifradas y solo tus equipos vinculados pueden enviarte cosas.
 - **Atajo de teclado**: **Ctrl + Alt + N** la muestra u oculta. Puedes cambiarlo o desactivarlo.
 - **Arrástrala** hacia los lados si la quieres en otro lugar del borde; doble clic la vuelve al centro.
 - **Elige la pantalla** donde va, si tienes más de una.
-- **Elige el diseño** de la isla en Configuración › Apariencia: **Tarjeta** (flotante, con la línea en el borde al reposar), **Notch** (negra y pegada al borde de la pantalla) o **Burbuja** (una píldora negra flotante que, abierta, es más angosta, sin pestañas arriba y con controles grandes; las páginas se cambian abajo). En reposo, el notch y la burbuja muestran la carátula, el avance y las barras.
-- **Personaliza el color** de la isla y el **desenfoque del fondo**, o déjala en negro opaco.
+- **Elige el diseño** de la isla por su silueta en Configuración › Apariencia: **Tarjeta** (flotante, con la línea en el borde al reposar), **Notch** (opaca y pegada al borde de la pantalla) o **Burbuja** (una píldora flotante que, abierta, es más angosta, sin pestañas arriba y con controles grandes; las páginas se cambian abajo). En reposo, el notch y la burbuja muestran la carátula, el avance y las barras.
+- **O el diseño Portada**: en reposo es la misma línea del borde y, al abrirla, una tarjeta con la carátula en grande, todos los controles y el volumen, sobre un degradado translúcido con los colores de la portada de la canción. Con el botón de letra, la carátula se encoge y los versos ocupan su lugar. Solo lleva el reproductor, sin pestañas; Compartir sigue en el clic derecho.
+- **Personaliza el color** de la isla, en cualquiera de sus diseños, y el **desenfoque del fondo**, o déjala opaca.
 - **Ábrela al pasar el puntero** en lugar de con un clic, si lo prefieres.
 
 ## Configuración

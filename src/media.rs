@@ -33,6 +33,8 @@ pub const WM_MEDIA: u32 = WM_APP + 1;
 
 /// Lado de la carátula decodificada, en píxeles: alcanza para 56 px lógicos hasta 300 % de escala.
 const COVER_PX: u32 = 168;
+/// Lado máximo de la carátula grande (diseño Portada, 208 px lógicos): nítida hasta 200 %.
+const LARGE_COVER_PX: u32 = 416;
 
 #[derive(Clone, PartialEq)]
 pub struct NowPlaying {
@@ -150,6 +152,10 @@ pub struct Cover {
     pub image: Arc<Pixmap>,
     /// Color dominante aclarado, para teñir las barras de audio de la isla contraída.
     pub accent: [u8; 3],
+    /// La misma imagen a mayor resolución, para el diseño que la muestra grande.
+    pub large: Arc<Pixmap>,
+    /// Colores de arriba y de abajo del fondo degradado de las tarjetas teñidas.
+    pub tones: [[u8; 3]; 2],
 }
 
 impl PartialEq for Cover {
@@ -177,6 +183,35 @@ fn accent_of(pixmap: &Pixmap) -> [u8; 3] {
         let lifted = v * (230.0 / max);
         (lifted * 0.75 + 255.0 * 0.25) as u8
     })
+}
+
+/// Colores del fondo teñido: el que predomina en la mitad de arriba de la carátula y el de la
+/// mitad de abajo, oscurecidos para que el texto blanco se lea encima (también con una carátula
+/// blanca). Pesan más los píxeles con color: una foto sobre un fondo blanco tiñe con la foto.
+pub(crate) fn tones_of(pixmap: &Pixmap) -> [[u8; 3]; 2] {
+    let half = pixmap.pixels().len() / 2;
+    let (top, bottom) = pixmap.pixels().split_at(half);
+    let tone = |pixels: &[tiny_skia::PremultipliedColorU8], brightness: f32| {
+        let mut sum = [0.0f32; 3];
+        let mut total = 0.0f32;
+        for px in pixels.iter().step_by(4) {
+            let rgb = [px.red(), px.green(), px.blue()].map(f32::from);
+            let max = rgb.into_iter().fold(0.0, f32::max);
+            let min = rgb.into_iter().fold(255.0, f32::min);
+            let weight = 1.0 + (max - min).powi(2) / 16.0;
+            for (sum, channel) in sum.iter_mut().zip(rgb) {
+                *sum += channel * weight;
+            }
+            total += weight;
+        }
+        let mean = sum.map(|v| v / total.max(1.0));
+        let luma = mean[0] * 0.30 + mean[1] * 0.59 + mean[2] * 0.11;
+        // Un color ya oscuro se aclara solo un poco: una carátula negra sigue siendo oscura.
+        let k = (brightness / luma.max(1.0)).min(1.5);
+        // Un promedio siempre queda más gris que la imagen: se le devuelve algo de color.
+        mean.map(|v| ((luma + (v - luma) * 1.3) * k).clamp(0.0, 255.0) as u8)
+    };
+    [tone(top, 82.0), tone(bottom, 42.0)]
 }
 
 struct Watcher {
@@ -692,26 +727,44 @@ fn read_timeline(session: &Session, playing: bool) -> Result<Option<Timeline>> {
     }))
 }
 
-/// Decodifica la carátula con WIC (Windows.Graphics.Imaging), ya escalada y recortada al centro
-/// como un cuadrado de `COVER_PX`. Las miniaturas de YouTube son 16:9: se recortan los lados.
+/// Decodifica la carátula con WIC (Windows.Graphics.Imaging) en sus dos tamaños.
 fn read_cover(props: &Properties) -> Result<Cover> {
     let stream = props.Thumbnail()?.OpenReadAsync()?.join()?;
     let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
+    let image = decode_square(&decoder, COVER_PX)?;
+    // La grande nunca se agranda más allá del original: no ganaría nitidez.
+    let side = decoder.PixelWidth()?.min(decoder.PixelHeight()?);
+    let large = if side > COVER_PX {
+        Arc::new(decode_square(&decoder, side.min(LARGE_COVER_PX))?)
+    } else {
+        image.clone().into()
+    };
+    Ok(Cover {
+        accent: accent_of(&image),
+        tones: tones_of(&image),
+        image: Arc::new(image),
+        large,
+    })
+}
+
+/// La imagen escalada y recortada al centro como un cuadrado de `px`. Las miniaturas de YouTube
+/// son 16:9: se recortan los lados.
+fn decode_square(decoder: &BitmapDecoder, px: u32) -> Result<Pixmap> {
     let (w, h) = (decoder.PixelWidth()?, decoder.PixelHeight()?);
 
-    // Escala para que el lado corto mida COVER_PX; el sobrante del lado largo se recorta.
-    let k = COVER_PX as f32 / w.min(h).max(1) as f32;
-    let sw = ((w as f32 * k).round() as u32).max(COVER_PX);
-    let sh = ((h as f32 * k).round() as u32).max(COVER_PX);
+    // Escala para que el lado corto mida `px`; el sobrante del lado largo se recorta.
+    let k = px as f32 / w.min(h).max(1) as f32;
+    let sw = ((w as f32 * k).round() as u32).max(px);
+    let sh = ((h as f32 * k).round() as u32).max(px);
     let transform = BitmapTransform::new()?;
     transform.SetScaledWidth(sw)?;
     transform.SetScaledHeight(sh)?;
     transform.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
     transform.SetBounds(BitmapBounds {
-        X: (sw - COVER_PX) / 2,
-        Y: (sh - COVER_PX) / 2,
-        Width: COVER_PX,
-        Height: COVER_PX,
+        X: (sw - px) / 2,
+        Y: (sh - px) / 2,
+        Width: px,
+        Height: px,
     })?;
 
     let pixels = decoder
@@ -725,12 +778,8 @@ fn read_cover(props: &Properties) -> Result<Cover> {
         .join()?
         .DetachPixelData()?;
 
-    let size = IntSize::from_wh(COVER_PX, COVER_PX).ok_or_else(|| Error::from(E_FAIL))?;
-    let pixmap = Pixmap::from_vec(pixels.to_vec(), size).ok_or_else(|| Error::from(E_FAIL))?;
-    Ok(Cover {
-        accent: accent_of(&pixmap),
-        image: Arc::new(pixmap),
-    })
+    let size = IntSize::from_wh(px, px).ok_or_else(|| Error::from(E_FAIL))?;
+    Pixmap::from_vec(pixels.to_vec(), size).ok_or_else(|| Error::from(E_FAIL))
 }
 
 fn post(hwnd: isize, info: Option<NowPlaying>) {
@@ -760,6 +809,36 @@ pub unsafe fn take(lparam: LPARAM) -> Option<NowPlaying> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// El texto de las tarjetas teñidas es blanco: el fondo queda oscuro con cualquier carátula
+    /// y conserva su matiz.
+    #[test]
+    fn el_fondo_tenido_siempre_es_oscuro() {
+        let solid = |r, g, b| {
+            let mut image = Pixmap::new(64, 64).unwrap();
+            image.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+            tones_of(&image)
+        };
+        for (r, g, b) in [(255, 255, 255), (250, 230, 20), (20, 240, 200), (0, 0, 0)] {
+            for [r, g, b] in solid(r, g, b).map(|tone| tone.map(f32::from)) {
+                assert!(r * 0.30 + g * 0.59 + b * 0.11 <= 86.0);
+            }
+        }
+        let [[r, _, b], _] = solid(230, 60, 40);
+        assert!(r > 2 * b, "conserva el matiz");
+    }
+
+    /// Una foto con color sobre un fondo blanco tiñe más que el blanco.
+    #[test]
+    fn el_fondo_tenido_sale_de_lo_que_tiene_color() {
+        let mut image = Pixmap::new(64, 64).unwrap();
+        image.fill(tiny_skia::Color::WHITE);
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(200, 60, 40, 255);
+        crate::island::fill_rounded_rect(&mut image, &paint, 16.0, 16.0, 32.0, 32.0, 0.0);
+        let [[r, _, b], _] = tones_of(&image);
+        assert!(f32::from(r) > 1.4 * f32::from(b), "{r} {b}");
+    }
 
     #[test]
     fn repetir_recorre_los_tres_modos() {

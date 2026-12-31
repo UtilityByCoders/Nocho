@@ -765,6 +765,7 @@ mod tests {
             let mut projector = crate::projector::Projector::new(1.0).unwrap();
             for _ in 0..10 {
                 projector.render(&crate::projector::Frame {
+                    color: crate::settings::IslandColor::default(),
                     content: Some(crate::projector::Content::Verse {
                         text: "TEST",
                         sung: None,

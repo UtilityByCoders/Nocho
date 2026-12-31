@@ -447,8 +447,8 @@ fn build_settings_items(state: &MenuState) -> Vec<Item> {
         max: 40,
     });
     if settings.island_style.opaque() {
-        // El notch y la burbuja son negros y opacos: ahí el desenfoque no se aplica.
-        blur = vec![Item::Label("Solo se aplica al diseño Tarjeta".to_string())];
+        // El notch y la burbuja son opacos: ahí el desenfoque no se aplica.
+        blur = vec![Item::Label("El notch y la burbuja son opacos".to_string())];
     }
     items.push(Item::Group {
         label: "Desenfoque del fondo".to_string(),
@@ -647,7 +647,25 @@ fn categories(state: &MenuState) -> Vec<crate::settings_ui::Category> {
         };
         categories[index].items.push(item);
     }
+    // En Apariencia, primero lo que más cambia la isla: el diseño y su color.
+    categories[1].items.sort_by_key(|item| match item {
+        Item::Group { label, .. } if label.starts_with("Diseño de la isla") => 0,
+        Item::Action {
+            id: CMD_ISLAND_COLOR,
+            ..
+        } => 1,
+        Item::Group { label, .. } if label == "Desenfoque del fondo" => 2,
+        Item::Action { .. } => 3,
+        _ => 4,
+    });
     categories
+}
+
+/// Diseño que elige esa opción: Configuración la muestra con su silueta.
+pub(crate) fn style_of(id: usize) -> Option<crate::settings::IslandStyle> {
+    crate::settings::IslandStyle::ALL
+        .get(id.checked_sub(CMD_ISLAND_STYLE)?)
+        .copied()
 }
 
 pub(crate) fn is_toggle(id: usize) -> bool {
@@ -806,6 +824,7 @@ pub fn battery_items(
                 "USB / receptor" | "USB" => island::NoticeIcon::Usb,
                 _ => island::NoticeIcon::Device,
             },
+            charge: device.charge(),
         });
     }
     let inactive: Vec<_> = snapshot
@@ -1234,6 +1253,47 @@ mod settings_tests {
             monitors: &monitors,
             timer: None,
             water_ml: 0,
+        };
+        // Dispositivos de muestra, con cargas distintas.
+        let mut devices = crate::battery::Snapshot::default();
+        for (i, (name, kind, percent, charging)) in [
+            ("Mouse", crate::battery::DeviceKind::Mouse, Some(100), false),
+            (
+                "Teclado",
+                crate::battery::DeviceKind::Keyboard,
+                Some(55),
+                false,
+            ),
+            (
+                "Audífonos",
+                crate::battery::DeviceKind::Headphones,
+                Some(12),
+                false,
+            ),
+            ("Mando", crate::battery::DeviceKind::Gamepad, Some(40), true),
+            ("Otro", crate::battery::DeviceKind::Unknown, None, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            devices.devices.push(crate::battery::Device {
+                id: format!("bt:{i}"),
+                name: name.into(),
+                kind,
+                connection: "Bluetooth",
+                level: percent.map(crate::battery::Level::Percent),
+                charging,
+                stale: false,
+                windows_cached: false,
+                detail: String::new(),
+            });
+        }
+        let categories = |state: &MenuState| {
+            let mut all = categories(state);
+            if let Some(category) = all.iter_mut().find(|c| c.title == "Dispositivos") {
+                category.items = battery_items(&devices, true, true);
+            }
+            all
         };
         use crate::settings_ui::Change;
         crate::settings_ui::show(categories(&state), state.settings.island_color, |change| {

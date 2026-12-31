@@ -45,6 +45,7 @@ pub struct NoticeCard {
     surface: Surface,
     text: TextRenderer,
     notice: ActiveNotice,
+    color: crate::settings::IslandColor,
     scale: f32,
     bounds: RECT,
     started: Instant,
@@ -65,6 +66,7 @@ impl NoticeCard {
         scale: f32,
         bounds: RECT,
         notice: ActiveNotice,
+        color: crate::settings::IslandColor,
         ms: u32,
         clickable: bool,
     ) -> Result<Self> {
@@ -109,6 +111,7 @@ impl NoticeCard {
             surface,
             text,
             notice,
+            color,
             scale,
             bounds,
             started,
@@ -182,6 +185,7 @@ impl NoticeCard {
                 self.scale,
                 &self.notice.view,
                 width,
+                self.color,
             );
             self.surface.copy_to_dib();
             let (w, h) = (self.surface.width, self.surface.height);

@@ -66,6 +66,7 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
     HBITMAP, HDC, HGDIOBJ, HMONITOR, MONITORINFO,
 };
+use windows::Win32::Media::Audio::ISimpleAudioVolume;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -614,6 +615,11 @@ struct App {
     /// Control del volumen; se crea la primera vez que se gira la rueda.
     volume: Option<Volume>,
     volume_level: f32,
+    /// Nivel de la app que suena, para la barra de volumen del diseño Portada.
+    app_level: f32,
+    /// Se está arrastrando esa barra: controles de la app (vacío = el volumen general), para no
+    /// buscarlos en cada movimiento.
+    volume_drag: Option<Vec<ISimpleAudioVolume>>,
     /// Hasta cuándo se muestra el nivel de volumen en la isla.
     volume_until: Option<Instant>,
     /// Versión nueva publicada en GitHub, si la hay (se ofrece en el menú de la bandeja).
@@ -730,6 +736,8 @@ impl App {
             notice_spring: Spring::new(0.0, 260.0, 22.0),
             volume: None,
             volume_level: 0.0,
+            app_level: 0.0,
+            volume_drag: None,
             volume_until: None,
             update: None,
             idle_hidden: true,
@@ -782,10 +790,26 @@ impl App {
         })
     }
 
+    /// En Portada, al cambiar de canción con la letra a la vista, la tarjeta conserva la forma
+    /// mientras llega la nueva: si no, volvería a la carátula y otra vez a la letra.
+    fn awaiting_lyrics(&self) -> bool {
+        self.settings.island_style.tinted()
+            && self.lyrics_spring.target() == 1.0
+            && self.media.as_ref().is_some_and(|m| {
+                self.lyrics_pending
+                    .contains(&lyrics::key(&m.title, &m.artist))
+            })
+    }
+
+    /// Se ve el botón de letra. En Portada está siempre: es la forma de activarla.
+    fn lyrics_button(&self) -> bool {
+        self.has_current_lyrics() || self.settings.island_style.tinted()
+    }
+
     fn sync_lyrics_expansion(&mut self) {
         let expanded = self.page == workspace::Page::Music
             && self.settings.lyrics_island
-            && self.has_current_lyrics();
+            && (self.has_current_lyrics() || self.awaiting_lyrics());
         let target = if expanded { 1.0 } else { 0.0 };
         if self.lyrics_spring.target() != target {
             self.lyrics_spring.set_target(target);
@@ -846,6 +870,7 @@ impl App {
         if found.failed {
             // No se guarda como "sin letra": se vuelve a pedir cuando haya red.
             self.lyrics_retry = Some((found.key, Instant::now() + LYRICS_RETRY));
+            self.sync_lyrics_expansion();
             self.redraw();
             return;
         }
@@ -933,6 +958,7 @@ impl App {
             self.scale,
             self.monitor_rect(),
             notice,
+            self.settings.island_color,
             ms,
             clickable,
         ) {
@@ -1047,6 +1073,7 @@ impl App {
                     "USB / 2.4 GHz" | "Inalámbrico" => NoticeIcon::Wireless,
                     _ => NoticeIcon::Usb,
                 },
+                charge: device.charge(),
             });
         }
         items
@@ -1057,6 +1084,7 @@ impl App {
             return;
         };
         let snapshot = monitor.snapshot();
+        let charge = battery::lowest_charge(&self.battery_devices);
         self.battery_devices = snapshot.battery_devices();
         self.low_battery_devices = if self.settings.battery_notices {
             snapshot.low_devices()
@@ -1067,7 +1095,8 @@ impl App {
         let battery_low = !self.low_battery_devices.is_empty();
         let marker_changed = std::mem::replace(&mut self.battery_visible, battery_visible)
             != battery_visible
-            || std::mem::replace(&mut self.battery_low, battery_low) != battery_low;
+            || std::mem::replace(&mut self.battery_low, battery_low) != battery_low
+            || charge != battery::lowest_charge(&self.battery_devices);
         self.connection_pending = self
             .connection_pending
             .drain(..)
@@ -1183,7 +1212,7 @@ impl App {
         self.show_notice(
             Notice {
                 icon: if device.kind == battery::DeviceKind::Unknown {
-                    NoticeIcon::Battery
+                    NoticeIcon::Battery(device.charge())
                 } else {
                     island::device_icon(device.kind)
                 },
@@ -1516,6 +1545,9 @@ impl App {
         } else {
             COLLAPSE_SPRING
         };
+        if expand && self.spring.target() < 1.0 {
+            self.read_app_level();
+        }
         self.spring.retune(stiffness, damping);
         self.spring.set_target(if expand { 1.0 } else { 0.0 });
         self.start_animation();
@@ -1613,6 +1645,7 @@ impl App {
         self.settings = settings;
         if restyled {
             island::set_style(self.settings.island_style);
+            self.read_app_level();
             // La forma de reposo cambió: se vuelve a dibujar entera.
             self.surface.drawn = None;
         }
@@ -1684,7 +1717,7 @@ impl App {
     /// Clic en un botón: manda la orden a la app y anima el botón.
     fn press(&mut self, button: Button) {
         if button == Button::Lyrics {
-            if !self.has_current_lyrics() {
+            if !self.lyrics_button() {
                 return;
             }
             // El botón está en la isla expandida: cambia la letra de la isla, no la del proyector.
@@ -1746,9 +1779,56 @@ impl App {
             None => volume.change(delta).ok(),
         };
         if let Some(level) = level {
+            if !general {
+                self.app_level = level;
+            }
             self.volume_level = level;
             self.volume_until = Some(Instant::now() + VOLUME_SHOW);
             self.redraw();
+        }
+    }
+
+    /// Lee el volumen de la app que suena para la barra del diseño Portada (los demás no la
+    /// tienen): al abrirse la isla o al cambiar de app, porque pudo cambiar desde Windows.
+    fn read_app_level(&mut self) {
+        if self.settings.island_style != settings::IslandStyle::Cover {
+            return;
+        }
+        let Some(app_id) = self.media.as_ref().map(|m| m.app_id.clone()) else {
+            return;
+        };
+        if self.volume.is_none() {
+            self.volume = Volume::new().ok();
+        }
+        if let Some(volume) = &self.volume {
+            if let Some(level) = volume.level(&volume.app_controls(&app_id)) {
+                self.app_level = level;
+            }
+        }
+    }
+
+    /// Botón apretado sobre la barra de volumen: lo cambia ya y empieza a arrastrarla.
+    fn begin_volume_drag(&mut self, level: f32) {
+        let Some(app_id) = self.media.as_ref().map(|m| m.app_id.clone()) else {
+            return;
+        };
+        if self.volume.is_none() {
+            self.volume = Volume::new().ok();
+        }
+        let Some(volume) = &self.volume else { return };
+        self.volume_drag = Some(volume.app_controls(&app_id));
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+        self.drag_volume_to(level);
+    }
+
+    fn drag_volume_to(&mut self, level: f32) {
+        if let (Some(volume), Some(controls)) = (&self.volume, &self.volume_drag) {
+            if volume.set_level(controls, level).is_ok() {
+                self.app_level = level;
+                self.redraw();
+            }
         }
     }
 
@@ -2010,7 +2090,7 @@ impl App {
             battery: self.battery_visible,
             battery_low: self.battery_low,
             update: self.update.is_some(),
-            hovered: None,
+            ..Default::default()
         };
         if let Some(hit) = island::indicator_hit_test(
             self.surface.width as f32,
@@ -2053,7 +2133,7 @@ impl App {
             media.timeline.is_some(),
             media.sessions.1 > 1,
             self.update.is_some(),
-            self.has_current_lyrics(),
+            self.lyrics_button(),
             (media.shuffle.is_some(), media.repeat.is_some()),
             x,
             y,
@@ -2125,6 +2205,21 @@ impl App {
 
     /// El mouse se movió arrastrando la barra: muestra ese momento de la canción.
     fn drag_to(&mut self, x: f32) {
+        if self.volume_drag.is_some() {
+            let level = island::volume_fraction(
+                self.surface.width as f32,
+                self.max_surface_height as f32,
+                self.scale,
+                self.spring.value,
+                self.presence.value,
+                self.shape(),
+                x,
+            );
+            if let Some(level) = level.filter(|level| *level != self.app_level) {
+                self.drag_volume_to(level);
+            }
+            return;
+        }
         let fraction = island::seek_fraction(
             self.surface.width as f32,
             self.max_surface_height as f32,
@@ -2144,17 +2239,23 @@ impl App {
     /// Se soltó el botón (`seek` = saltar ahí) o se perdió el mouse (Alt+Tab, por ejemplo:
     /// no salta).
     fn end_drag(&mut self, seek: bool) {
-        let Some(fraction) = self.dragging.take() else {
+        let fraction = self.dragging.take();
+        if self.volume_drag.take().is_none() && fraction.is_none() {
             return;
-        };
+        }
         unsafe {
             let _ = ReleaseCapture();
         }
-        if seek {
+        if let Some(fraction) = fraction.filter(|_| seek) {
             self.seek(fraction);
         }
         self.restore_hover_tracking();
         self.redraw();
+    }
+
+    /// Se está arrastrando la barra de progreso o la de volumen.
+    fn dragging_bar(&self) -> bool {
+        self.dragging.is_some() || self.volume_drag.is_some()
     }
 
     fn monitor_rect(&self) -> RECT {
@@ -2316,7 +2417,14 @@ impl App {
             // Canción nueva: el desplazamiento empieza otra vez desde el principio.
             self.scroll_start = Instant::now();
         }
+        let same_app = matches!(
+            (&self.media, &media),
+            (Some(a), Some(b)) if a.app_id == b.app_id
+        );
         self.media = media;
+        if !same_app && self.spring.target() > 0.0 {
+            self.read_app_level();
+        }
         // Sin nada sonando, el notch y la burbuja descansan en la línea fina.
         island::set_quiet(!self.media.as_ref().is_some_and(|m| m.playing));
         self.request_lyrics();
@@ -2436,7 +2544,7 @@ impl App {
         let centering = self.x_spring.step(dt);
 
         let expanding = self.spring.step(dt);
-        let entering = self.presence.step(dt);
+        let entering = self.presence.step_stopping_at_zero(dt);
         // Terminó de subir: recién ahora, fuera de la vista, vuelve a la forma de reposo.
         if !entering && !self.visible && self.presence.value <= 0.0 && self.spring.value > 0.0 {
             self.spring.reset(0.0);
@@ -2481,6 +2589,7 @@ impl App {
                 ..island::Indicators::default()
             }),
             output: self.media.is_some() && self.audio_device.is_some(),
+            lyrics: self.lyrics_spring.value,
             sending: share.as_ref().is_some_and(|s| s.sending),
             failed: share.as_ref().is_some_and(|s| s.failed.is_some()),
             dragging: share.as_ref().is_some_and(|s| s.drag.is_some()),
@@ -2525,7 +2634,8 @@ impl App {
             Some(Hit::Button(button)) => self.press(button),
             Some(Hit::Seek(fraction)) => self.seek(fraction),
             Some(Hit::Cover) => media::next_session(),
-            Some(Hit::Battery) | None => {}
+            // El volumen cambia al apretar el botón, no al soltarlo.
+            Some(Hit::Battery | Hit::Volume(_)) | None => {}
             Some(Hit::Update) => return Deferred::Update(self.update.clone()),
             // Con el menú abierto, el clic en el botón lo cierra al apretar: al soltar no debe
             // volver a abrirlo.
@@ -2587,7 +2697,12 @@ impl App {
             && self.spring.value > island::EXPANDED_CONTENT_START
             && self.notice_spring.value < 1.0;
         let show_island_lyrics = show_player && self.lyrics_spring.value > 0.01;
-        let bars = self.visible && playing && show_player && self.presence.value > 0.01;
+        // Las tarjetas teñidas no llevan barras: no hace falta escuchar el audio.
+        let bars = self.visible
+            && playing
+            && show_player
+            && self.presence.value > 0.01
+            && !self.settings.island_style.tinted();
         // La letra guiada por la voz necesita oír la canción mientras se ve pintándose.
         let follow_voice = self.settings.lyrics_voice
             && playing
@@ -2617,13 +2732,15 @@ impl App {
                 .zip(m.timeline)
                 .map(|(fraction, t)| (fraction, clock(fraction * t.duration))),
             accent: cover.map_or([255, 255, 255], |c| c.accent),
+            tones: cover.map(|c| c.tones),
+            volume: self.app_level,
             progress: m
                 .timeline
                 .map(|t| self.dragging.unwrap_or_else(|| t.progress(m.playing))),
             sessions: m.sessions,
             cover_hovered: self.cover_hovered,
-            lyrics_active: self.settings.lyrics_island && self.has_current_lyrics(),
-            lyrics_available: self.has_current_lyrics(),
+            lyrics_active: self.settings.lyrics_island && self.lyrics_button(),
+            lyrics_available: self.lyrics_button(),
             shuffle: m.shuffle,
             repeat: m.repeat,
         });
@@ -2803,11 +2920,18 @@ impl App {
             island::Indicators {
                 battery: self.battery_visible,
                 battery_low: self.battery_low,
+                charge: battery::lowest_charge(&self.battery_devices),
                 update: self.update.is_some(),
                 hovered: self.workspace_hover,
             },
             notice.map(|n| (&n.view, notice_text_w)),
-            cover.map(|c| c.image.as_ref()),
+            cover.map(|c| {
+                if island::large_cover(shape) {
+                    c.large.as_ref()
+                } else {
+                    c.image.as_ref()
+                }
+            }),
             media
                 .and_then(|m| m.app_icon.as_ref())
                 .map(|i| i.0.as_ref()),
@@ -2819,9 +2943,7 @@ impl App {
             self.page,
         );
         if notice.is_none() {
-            let alpha = ((self.spring.value - island::EXPANDED_CONTENT_START)
-                / (1.0 - island::EXPANDED_CONTENT_START))
-                .clamp(0.0, 1.0)
+            let alpha = island::content_alpha(self.spring.value, shape)
                 * (1.0 - self.notice_spring.value.clamp(0.0, 1.0));
             if alpha > 0.0 {
                 let bounds = island::backdrop_geometry(
@@ -2859,7 +2981,7 @@ impl App {
                 );
                 // El volumen se ve sobre el separador de la cabecera, en cualquier página.
                 if let Some((level, fade)) =
-                    volume.filter(|_| bounds.2 >= (island::width() - 0.5) * self.scale)
+                    volume.filter(|_| bounds.2 >= (island::open_width(shape) - 0.5) * self.scale)
                 {
                     workspace::draw_volume(
                         &mut self.surface.pixmap,
@@ -2894,6 +3016,7 @@ impl App {
                 m.cover.as_ref().map(|c| c.image.as_ref()),
                 m.playing,
                 ghost,
+                self.settings.island_color,
             );
             // Se redibuja solo cuando la línea crece un píxel (en pausa, nunca).
             if let (true, Some(t)) = (m.playing, m.timeline) {
@@ -2907,11 +3030,12 @@ impl App {
                 &mut self.surface.pixmap,
                 self.scale,
                 None,
-                [128, 132, 142],
+                self.settings.island_color.light(),
                 self.update.is_some(),
                 None,
                 false,
                 ghost,
+                self.settings.island_color,
             );
         }
         if strip && self.battery_low && !ghost {
@@ -3044,6 +3168,7 @@ impl App {
             } else {
                 let media = self.media.as_ref();
                 projecting = projector.render(&projector::Frame {
+                    color: self.settings.island_color,
                     content,
                     cx,
                     top: self.pos.y,
@@ -3068,6 +3193,25 @@ impl App {
             self.projector = None;
         }
 
+        // Con la letra activada, Portada sigue mostrando la carátula si no la hay: el subtítulo
+        // dice por qué.
+        let missing_lyrics = self
+            .media
+            .as_ref()
+            .filter(|_| {
+                self.settings.island_style.tinted()
+                    && self.settings.lyrics_island
+                    && self.lyrics_spring.target() == 0.0
+                    && !self.has_current_lyrics()
+            })
+            .map(|m| {
+                let key = lyrics::key(&m.title, &m.artist);
+                if self.lyrics_pending.contains(&key) {
+                    "Buscando letra"
+                } else {
+                    "Sin letra"
+                }
+            });
         let mut scroll_ms = None;
         if areas.is_some() {
             self.text.get_or_init(|| TextRenderer::new(self.scale).ok());
@@ -3090,6 +3234,12 @@ impl App {
                             subtitle.push_str(" · ");
                         }
                         subtitle.push_str("En pausa");
+                    }
+                    if let Some(reason) = missing_lyrics {
+                        if !subtitle.is_empty() {
+                            subtitle.push_str(" · ");
+                        }
+                        subtitle.push_str(reason);
                     }
                     (title.to_string(), subtitle)
                 }
@@ -3266,7 +3416,8 @@ fn layout_for(monitor: HMONITOR, offset_x: i32) -> Result<(Surface, u32, POINT, 
 
 /// Escalones para que el mapa de bits no se reasigne en cada cuadro de la animación.
 fn surface_height(required: u32, scale: f32, max_height: u32) -> u32 {
-    [16.0, 64.0, 112.0]
+    // 356 es lo que piden la tarjeta, el notch y la burbuja; solo Portada pasa de ahí.
+    [16.0, 64.0, 112.0, 356.0]
         .into_iter()
         .map(|logical| (logical * scale).ceil() as u32)
         .find(|&height| height >= required)
@@ -3783,7 +3934,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     }
                     app.reveal();
                 }
-                if app.dragging.is_some() {
+                if app.dragging_bar() {
                     app.drag_to(x);
                     return;
                 }
@@ -3796,7 +3947,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_MOUSELEAVE => {
             with_app(|app| {
                 // Arrastrando la barra o la isla, sigue abierta aunque el mouse salga.
-                if app.dragging.is_none() && app.drag_island.is_none() {
+                if !app.dragging_bar() && app.drag_island.is_none() {
                     app.set_hovered(false);
                     app.set_hover(None);
                 }
@@ -3829,6 +3980,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 if let (None, Some(Hit::Seek(fraction))) = (&app.notice, hit) {
                     app.begin_drag(fraction);
+                } else if let (None, Some(Hit::Volume(level))) = (&app.notice, hit) {
+                    app.begin_volume_drag(level);
                 } else {
                     app.begin_drag_island(hit);
                 }
@@ -3898,7 +4051,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     deferred = app.click(drag.pending_hit);
                     return;
                 }
-                if app.dragging.is_some() {
+                if app.dragging_bar() {
                     app.end_drag(true);
                     return;
                 }
@@ -4513,10 +4666,25 @@ mod tests {
             settings.translucent = false;
             settings.lyrics_island = false;
             settings.lyrics_projector = false;
+            // `NOCHO_PREVIEW_STYLE`: posición del diseño en `IslandStyle::ALL`.
+            if let Some(style) = std::env::var("NOCHO_PREVIEW_STYLE")
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok())
+                .and_then(|i| settings::IslandStyle::ALL.get(i).copied())
+            {
+                settings.island_style = style;
+                settings.translucent = true;
+            }
+            // `NOCHO_PREVIEW_REST`: la isla en reposo, sonando y con la letra en el borde.
+            let rest = std::env::var_os("NOCHO_PREVIEW_REST").is_some();
+            if rest {
+                settings.pinned_expanded = false;
+                settings.lyrics_projector = true;
+            }
             let mut app = App::new(hwnd, monitors::find(""), settings).unwrap();
             app.tray.remove();
             app.pos.y += 150;
-            app.idle_hidden = false;
+            app.idle_hidden = rest;
             if std::env::var_os("NOCHO_PREVIEW_INDICATORS").is_some() {
                 app.battery_visible = true;
                 app.battery_low = true;
@@ -4534,12 +4702,34 @@ mod tests {
                 app.low_battery_devices = app.battery_devices.clone();
             }
             if std::env::var_os("NOCHO_PREVIEW_MEDIA").is_some() {
+                app.set_lyrics(lyrics::Lyrics {
+                    key: lyrics::key("Bad Apple!!", "nomico"),
+                    lines: [
+                        (255.0, "Un verso que ya pasó"),
+                        (264.0, "El verso que se canta ahora, bastante largo"),
+                        (275.0, "Otro que viene después"),
+                        (285.0, "Y uno más, todavía lejos"),
+                        (295.0, "El último"),
+                    ]
+                    .map(|(start, text)| lyrics::Verse {
+                        start,
+                        text: text.into(),
+                        words: Vec::new(),
+                    })
+                    .into(),
+                    failed: false,
+                });
                 app.set_media(Some(NowPlaying {
                     title: "Bad Apple!!".into(),
                     artist: "nomico".into(),
                     album: String::new(),
-                    playing: false,
-                    cover: None,
+                    playing: rest,
+                    cover: Some(media::Cover {
+                        accent: [240, 160, 112],
+                        tones: media::tones_of(&test_art()),
+                        image: std::sync::Arc::new(test_art()),
+                        large: std::sync::Arc::new(test_art()),
+                    }),
                     timeline: Some(media::Timeline {
                         position: 267.0,
                         duration: 319.0,
@@ -4552,8 +4742,9 @@ mod tests {
                     repeat: None,
                 }));
             }
-            app.presence.reset(1.0);
-            app.spring.reset(1.0);
+            app.presence.reset(if rest { 0.0 } else { 1.0 });
+            app.spring.reset(if rest { 0.0 } else { 1.0 });
+            app.spring.set_target(if rest { 0.0 } else { 1.0 });
             APP.with(|cell| *cell.borrow_mut() = Some(app));
             with_app(|app| {
                 app.update_visibility();
@@ -4606,6 +4797,7 @@ mod tests {
             )
             .unwrap();
             let mut settings = Settings::load();
+            settings.island_style = settings::IslandStyle::Card;
             settings.translucent = false;
             settings.hide_fullscreen = false;
             settings.lyrics_island = true;
@@ -4694,6 +4886,25 @@ mod tests {
                     words: Vec::new(),
                 }],
             });
+            assert_eq!(app.lyrics_spring.target(), 1.0);
+            // Otra canción cuya letra todavía se busca: Portada conserva la forma; la tarjeta no.
+            let mut next = media.clone();
+            next.title = "Otra prueba".into();
+            let next_key = lyrics::key(&next.title, &next.artist);
+            app.lyrics_pending.insert(next_key.clone());
+            app.settings.island_style = settings::IslandStyle::Cover;
+            app.set_media(Some(next));
+            assert_eq!(app.lyrics_spring.target(), 1.0);
+            app.set_lyrics(lyrics::Lyrics {
+                key: next_key,
+                failed: false,
+                lines: Vec::new(),
+            });
+            assert_eq!(app.lyrics_spring.target(), 0.0, "sin letra, la carátula");
+            assert!(app.lyrics_button(), "el botón de letra sigue en Portada");
+            app.settings.island_style = settings::IslandStyle::Card;
+            assert!(!app.lyrics_button());
+            app.set_media(Some(media.clone()));
             assert_eq!(app.lyrics_spring.target(), 1.0);
             app.select_page(workspace::Page::Share);
             assert_eq!(app.lyrics_spring.target(), 0.0);
@@ -5220,6 +5431,25 @@ mod tests {
         }
     }
 
+    /// Carátula crema con una foto oscura al centro: el fondo teñido debe salir de la foto y el
+    /// texto blanco leerse encima.
+    fn test_art() -> tiny_skia::Pixmap {
+        let mut art = tiny_skia::Pixmap::new(416, 416).unwrap();
+        art.fill(tiny_skia::Color::from_rgba8(244, 238, 226, 255));
+        let mut paint = tiny_skia::Paint::default();
+        for (x, y, pw, ph, [r, g, b]) in [
+            (108.0, 130.0, 200.0, 250.0, [96, 78, 46]),
+            (168.0, 170.0, 80.0, 90.0, [196, 142, 104]),
+            (140.0, 260.0, 136.0, 120.0, [222, 180, 150]),
+            (120.0, 50.0, 176.0, 14.0, [30, 28, 26]),
+            (150.0, 78.0, 116.0, 14.0, [30, 28, 26]),
+        ] {
+            paint.set_color_rgba8(r, g, b, 255);
+            island::fill_rounded_rect(&mut art, &paint, x, y, pw, ph, 6.0);
+        }
+        art
+    }
+
     /// Dibuja cada página de la isla, con sus textos, y la guarda como BMP en la carpeta de
     /// `NOCHO_CAPTURAS` (se ignora por defecto: sirve para revisar el diseño a ojo).
     #[test]
@@ -5235,7 +5465,10 @@ mod tests {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let mut text = TextRenderer::new(scale).unwrap();
         let color = crate::settings::IslandColor::default();
+        let art = test_art();
         let player = |shuffle| island::Controls {
+            tones: Some(media::tones_of(&art)),
+            volume: 0.8,
             playing: true,
             hovered: None,
             seek_hover: None,
@@ -5399,6 +5632,10 @@ mod tests {
                 };
                 let indicators = island::Indicators {
                     battery: true,
+                    charge: island::Charge {
+                        percent: Some(80),
+                        charging: false,
+                    },
                     ..Default::default()
                 };
                 let mut areas = island::draw(
@@ -5410,7 +5647,7 @@ mod tests {
                     case.media.then(|| player(true)),
                     indicators,
                     None,
-                    None,
+                    style.tinted().then_some(&art),
                     None,
                     0.0,
                     case.media.then(|| island::TimeInfo {
@@ -5422,12 +5659,14 @@ mod tests {
                             (-1, "Verso anterior de la canción".into()),
                             (0, "El verso que se canta ahora".into()),
                             (1, "Y el verso que viene después".into()),
+                            (2, "Uno más, todavía lejos".into()),
+                            (3, "Y el último que asoma".into()),
                         ],
                         shift: 0.0,
                         sung: Some(12.0),
                         status: None,
                     }),
-                    false,
+                    style.tinted(),
                     color,
                     case.page,
                 )
@@ -5439,6 +5678,7 @@ mod tests {
                         empty_music: !case.media,
                         indicators_w: island::indicators_width(indicators),
                         output: case.media,
+                        lyrics: shape.lyrics,
                         sending: case.share.sending,
                         failed: case.share.failed.is_some(),
                         dragging: case.share.drag.is_some(),
@@ -5488,6 +5728,7 @@ mod tests {
                 Some(&cover),
                 true,
                 false,
+                color,
             );
             surface.copy_to_dib();
             save(&mut surface, &format!("{prefix}-reposo"));
@@ -5504,6 +5745,7 @@ mod tests {
                 Some(&cover),
                 false,
                 false,
+                color,
             );
             surface.copy_to_dib();
             save(&mut surface, &format!("{prefix}-reposo-pausa"));
@@ -5518,6 +5760,7 @@ mod tests {
                 None,
                 false,
                 false,
+                color,
             );
             island::draw_edge_battery_marker(&mut surface.pixmap, scale);
             surface.copy_to_dib();
@@ -5554,6 +5797,8 @@ mod tests {
                     ..Default::default()
                 },
                 Some(island::Controls {
+                    tones: None,
+                    volume: 0.5,
                     playing: true,
                     hovered: None,
                     seek_hover: None,
