@@ -753,12 +753,15 @@ pub enum Hit {
 const UPDATE_COLOR: [u8; 3] = [75, 166, 255];
 const BATTERY_COLOR: [u8; 3] = [255, 174, 66];
 const BATTERY_NORMAL_COLOR: [u8; 3] = [210, 218, 232];
+const BATTERY_CHARGING_COLOR: [u8; 3] = [104, 214, 128];
 const INDICATOR_HIT_R: f32 = 10.0;
 
 #[derive(Clone, Copy, Default)]
 pub struct Indicators {
     pub battery: bool,
     pub battery_low: bool,
+    /// Carga del dispositivo que menos tiene.
+    pub charge: Charge,
     pub update: bool,
     pub hovered: Option<Hit>,
 }
@@ -872,14 +875,14 @@ fn draw_indicators(
     let battery_color = if indicators.battery_low {
         BATTERY_COLOR
     } else {
-        BATTERY_NORMAL_COLOR
+        indicators.charge.color()
     };
     for (shown, hit, battery, icon, color) in [
         (
             indicators.battery,
             Hit::Battery,
             true,
-            NoticeIcon::Battery,
+            NoticeIcon::Battery(indicators.charge),
             battery_color,
         ),
         (
@@ -1061,6 +1064,24 @@ pub struct LyricsArea {
     pub tall: bool,
 }
 
+/// Carga de un dispositivo para dibujar su pila. `percent` = `None` si no la informa.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Charge {
+    pub percent: Option<u8>,
+    pub charging: bool,
+}
+
+impl Charge {
+    /// Verde cargando, naranja con poca carga y gris claro el resto del tiempo.
+    pub fn color(self) -> [u8; 3] {
+        match self.percent {
+            _ if self.charging => BATTERY_CHARGING_COLOR,
+            Some(percent) if percent <= crate::battery::LOW_PERCENT => BATTERY_COLOR,
+            _ => BATTERY_NORMAL_COLOR,
+        }
+    }
+}
+
 /// Ícono de un aviso del sistema.
 #[derive(Clone, Copy, PartialEq)]
 pub enum NoticeIcon {
@@ -1073,7 +1094,8 @@ pub enum NoticeIcon {
     Bluetooth,
     Wireless,
     Usb,
-    Battery,
+    /// Pila llena hasta donde llega la carga, con un rayo si está cargando.
+    Battery(Charge),
     /// Salida de audio (audífonos, parlantes).
     Audio,
     Timer,
@@ -2064,7 +2086,7 @@ pub(crate) fn draw_notice_icon(
             }
             fill_circle(pixmap, paint, cx, cy + 6.0 * s, 1.2 * s);
         }
-        NoticeIcon::Battery => {
+        NoticeIcon::Battery(charge) => {
             if let Some(body) =
                 rounded_rect_path(cx - 10.0 * s, cy - 6.0 * s, 18.0 * s, 12.0 * s, 2.0 * s)
             {
@@ -2079,15 +2101,29 @@ pub(crate) fn draw_notice_icon(
                 5.0 * s,
                 s,
             );
-            fill_rounded_rect(
-                pixmap,
-                paint,
-                cx - 7.0 * s,
-                cy - 3.0 * s,
-                3.0 * s,
-                6.0 * s,
-                s,
-            );
+            match charge.percent {
+                Some(percent) => {
+                    // Nunca del todo vacía: con 0 % queda un hilo.
+                    let fill = 14.0 * f32::from(percent.min(100)) / 100.0;
+                    fill_rounded_rect(
+                        pixmap,
+                        paint,
+                        cx - 8.0 * s,
+                        cy - 4.0 * s,
+                        fill.max(1.4) * s,
+                        8.0 * s,
+                        s,
+                    );
+                }
+                // Sin lectura: una raya, que no se confunda con una pila vacía.
+                None if !charge.charging => {
+                    fill_rounded_rect(pixmap, paint, cx - 4.0 * s, cy - s, 6.0 * s, 2.0 * s, s);
+                }
+                None => {}
+            }
+            if charge.charging {
+                draw_bolt(pixmap, paint, cx - s, cy, s);
+            }
         }
         NoticeIcon::Audio => {
             let mut pb = PathBuilder::new();
@@ -2834,6 +2870,26 @@ pub fn tray_icon(size: u32) -> Option<Pixmap> {
     Some(pixmap)
 }
 
+/// Rayo de la pila que se está cargando, separado del relleno por un borde oscuro.
+fn draw_bolt(pixmap: &mut Pixmap, paint: &Paint, cx: f32, cy: f32, s: f32) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx + 1.6 * s, cy - 8.5 * s);
+    pb.line_to(cx - 4.4 * s, cy + 1.2 * s);
+    pb.line_to(cx - 0.4 * s, cy + 1.2 * s);
+    pb.line_to(cx - 1.6 * s, cy + 8.5 * s);
+    pb.line_to(cx + 4.4 * s, cy - 1.2 * s);
+    pb.line_to(cx + 0.4 * s, cy - 1.2 * s);
+    pb.close();
+    let Some(path) = pb.finish() else { return };
+    let mut outline = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    outline.set_color_rgba8(0, 0, 0, 190);
+    stroke_path(pixmap, &outline, &path, 3.0 * s);
+    pixmap.fill_path(&path, paint, FillRule::Winding, Transform::identity(), None);
+}
+
 /// Construye el contorno redondeado para reutilizarlo como relleno, borde o recorte.
 pub(crate) fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     if w <= 0.0 || h <= 0.0 {
@@ -2903,6 +2959,38 @@ mod tests {
         assert!(area.cy + area.half_height <= g.y0 + g.h);
         assert!(area.x >= g.x0 + EDGE * scale && area.x + area.w <= g.x1() - EDGE * scale);
         assert!(((area.x - g.x0) - (g.x1() - area.x - area.w)).abs() < 0.5);
+    }
+
+    /// La pila se llena con la carga, y sin lectura no parece vacía.
+    #[test]
+    fn la_pila_muestra_la_carga_real() {
+        let ink = |percent, charging| {
+            let mut image = Pixmap::new(48, 48).unwrap();
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(255, 255, 255, 255);
+            let icon = NoticeIcon::Battery(Charge { percent, charging });
+            draw_notice_icon(&mut image, &paint, icon, 24.0, 24.0, 1.6);
+            image
+                .pixels()
+                .iter()
+                .map(|p| u32::from(p.alpha()))
+                .sum::<u32>()
+        };
+        let levels: Vec<_> = [0, 20, 50, 80, 100]
+            .into_iter()
+            .map(|percent| ink(Some(percent), false))
+            .collect();
+        assert!(
+            levels.windows(2).all(|pair| pair[0] < pair[1]),
+            "{levels:?}"
+        );
+        assert_ne!(ink(None, false), ink(Some(0), false));
+        assert_ne!(ink(Some(50), true), ink(Some(50), false));
+        let color = |percent, charging| Charge { percent, charging }.color();
+        assert_eq!(color(Some(15), false), BATTERY_COLOR);
+        assert_eq!(color(Some(15), true), BATTERY_CHARGING_COLOR);
+        assert_eq!(color(Some(80), false), BATTERY_NORMAL_COLOR);
+        assert_eq!(color(None, false), BATTERY_NORMAL_COLOR);
     }
 
     #[test]

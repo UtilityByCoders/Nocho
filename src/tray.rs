@@ -806,6 +806,7 @@ pub fn battery_items(
                 "USB / receptor" | "USB" => island::NoticeIcon::Usb,
                 _ => island::NoticeIcon::Device,
             },
+            charge: device.charge(),
         });
     }
     let inactive: Vec<_> = snapshot

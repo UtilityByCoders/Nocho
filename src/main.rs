@@ -1073,6 +1073,7 @@ impl App {
                     "USB / 2.4 GHz" | "Inalámbrico" => NoticeIcon::Wireless,
                     _ => NoticeIcon::Usb,
                 },
+                charge: device.charge(),
             });
         }
         items
@@ -1083,6 +1084,7 @@ impl App {
             return;
         };
         let snapshot = monitor.snapshot();
+        let charge = battery::lowest_charge(&self.battery_devices);
         self.battery_devices = snapshot.battery_devices();
         self.low_battery_devices = if self.settings.battery_notices {
             snapshot.low_devices()
@@ -1093,7 +1095,8 @@ impl App {
         let battery_low = !self.low_battery_devices.is_empty();
         let marker_changed = std::mem::replace(&mut self.battery_visible, battery_visible)
             != battery_visible
-            || std::mem::replace(&mut self.battery_low, battery_low) != battery_low;
+            || std::mem::replace(&mut self.battery_low, battery_low) != battery_low
+            || charge != battery::lowest_charge(&self.battery_devices);
         self.connection_pending = self
             .connection_pending
             .drain(..)
@@ -1209,7 +1212,7 @@ impl App {
         self.show_notice(
             Notice {
                 icon: if device.kind == battery::DeviceKind::Unknown {
-                    NoticeIcon::Battery
+                    NoticeIcon::Battery(device.charge())
                 } else {
                     island::device_icon(device.kind)
                 },
@@ -2087,7 +2090,7 @@ impl App {
             battery: self.battery_visible,
             battery_low: self.battery_low,
             update: self.update.is_some(),
-            hovered: None,
+            ..Default::default()
         };
         if let Some(hit) = island::indicator_hit_test(
             self.surface.width as f32,
@@ -2917,6 +2920,7 @@ impl App {
             island::Indicators {
                 battery: self.battery_visible,
                 battery_low: self.battery_low,
+                charge: battery::lowest_charge(&self.battery_devices),
                 update: self.update.is_some(),
                 hovered: self.workspace_hover,
             },
@@ -5628,6 +5632,10 @@ mod tests {
                 };
                 let indicators = island::Indicators {
                     battery: true,
+                    charge: island::Charge {
+                        percent: Some(80),
+                        charging: false,
+                    },
                     ..Default::default()
                 };
                 let mut areas = island::draw(

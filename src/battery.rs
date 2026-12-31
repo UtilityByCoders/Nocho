@@ -54,6 +54,16 @@ impl Level {
         }
     }
 
+    /// Nivel de 0 a 100 para dibujar la pila; los aproximados, en el medio de su tramo.
+    pub fn percent(self) -> u8 {
+        match self {
+            Self::Percent(p) => p.min(100),
+            Self::Low => 15,
+            Self::Medium => 55,
+            Self::Full => 100,
+        }
+    }
+
     fn low(self) -> bool {
         matches!(self, Self::Percent(p) if p <= LOW_PERCENT) || self == Self::Low
     }
@@ -151,7 +161,24 @@ fn kind_from_hid_usages(usages: impl Iterator<Item = (u16, u16)>) -> DeviceKind 
     found.unwrap_or_default()
 }
 
+/// La carga del dispositivo que menos tiene: la que muestra la pila de la isla.
+pub fn lowest_charge(devices: &[Device]) -> crate::island::Charge {
+    devices
+        .iter()
+        .map(Device::charge)
+        .filter(|charge| charge.percent.is_some())
+        .min_by_key(|charge| charge.percent)
+        .unwrap_or_default()
+}
+
 impl Device {
+    pub fn charge(&self) -> crate::island::Charge {
+        crate::island::Charge {
+            percent: self.level.map(Level::percent),
+            charging: self.charging && !self.stale,
+        }
+    }
+
     fn source(&self) -> Source {
         if self.id.starts_with("bt:") {
             Source::Bluetooth
