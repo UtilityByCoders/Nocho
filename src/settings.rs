@@ -30,13 +30,13 @@ pub enum IslandStyle {
     /// Tarjeta flotante con pestañas y letra; en reposo, la línea del borde.
     #[default]
     Card,
-    /// Opaca y pegada al borde superior, como el notch de una pantalla.
+    /// Pegada al borde superior, como el notch de una pantalla.
     Notch,
-    /// Píldora opaca flotante que, en reposo, muestra lo que suena.
+    /// Píldora flotante que, en reposo, muestra lo que suena.
     Bubble,
     // Se guarda la posición en el registro: los diseños nuevos van siempre al final.
     /// Tarjeta teñida con el color de la carátula, que se ve en grande; con la letra activada,
-    /// los versos ocupan su lugar. En reposo, la línea del borde.
+    /// se ensancha y los versos van a la derecha. En reposo, la línea del borde.
     Cover,
 }
 
@@ -64,11 +64,6 @@ impl IslandStyle {
         } else {
             self
         }
-    }
-
-    /// Opaca: el desenfoque del fondo no se aplica.
-    pub fn opaque(self) -> bool {
-        matches!(self, Self::Notch | Self::Bubble)
     }
 
     fn from_u32(value: u32) -> Self {

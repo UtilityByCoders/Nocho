@@ -92,8 +92,6 @@ pub struct Layout {
     pub indicators_w: f32,
     /// Se puede elegir la salida de audio de la app que suena.
     pub output: bool,
-    /// Avance de la letra (`island::Shape::lyrics`): en Portada mueve la salida de audio.
-    pub lyrics: f32,
     pub sending: bool,
     pub failed: bool,
     pub dragging: bool,
@@ -263,7 +261,7 @@ fn header_right(layout: &Layout) -> f32 {
 /// Botón de la salida de audio, en la cabecera de la música.
 fn output_rect(layout: &Layout) -> [f32; 4] {
     if plain_player(layout) {
-        return island::tinted_output(layout.lyrics).0;
+        return island::TINTED_OUTPUT;
     }
     let right = header_right(layout);
     let [tx, _, tw, _] = tabs_rect(layout.page);
@@ -807,25 +805,19 @@ pub fn draw(
     c.labels
 }
 
-/// Salida de audio en las tarjetas teñidas: un círculo con el ícono o, si hay lugar, una píldora
-/// con el nombre. Espera a que la tarjeta crezca hasta ella.
+/// Salida de audio en las tarjetas teñidas: una píldora con el ícono y el nombre. Espera a que la tarjeta crezca hasta ella.
 fn draw_plain_output(c: &mut Canvas, view: &View, height: f32, hovered: bool) {
     let rect @ [x, y, w, h] = output_rect(&view.layout);
-    c.alpha *= island::tinted_output(view.layout.lyrics).1;
     c.alpha *= ((height - y - h) / 10.0).clamp(0.0, 1.0);
     c.fill(WHITE, if hovered { 52.0 } else { 28.0 }, rect, h / 2.0);
-    if w > h {
-        c.icon(NoticeIcon::Audio, WHITE, x + 16.0, y + h / 2.0, 0.58);
-        c.label(
-            view.output,
-            [x + 28.0, y + (h - 17.0) / 2.0, w - 38.0, 17.0],
-            LabelStyle::Body,
-            1.0,
-            true,
-        );
-    } else {
-        c.icon(NoticeIcon::Audio, WHITE, x + w / 2.0, y + h / 2.0, 0.66);
-    }
+    c.icon(NoticeIcon::Audio, WHITE, x + 16.0, y + h / 2.0, 0.58);
+    c.label(
+        view.output,
+        [x + 28.0, y + (h - 17.0) / 2.0, w - 38.0, 17.0],
+        LabelStyle::Body,
+        1.0,
+        true,
+    );
 }
 
 /// Atajos de la música sin nada sonando. La burbuja es más angosta y ya tiene el temporizador
