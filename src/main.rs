@@ -797,7 +797,7 @@ impl App {
     }
 
     /// En Portada, al cambiar de canción con la letra a la vista, la tarjeta conserva la forma
-    /// mientras llega la nueva: si no, volvería a la carátula y otra vez a la letra.
+    /// mientras llega la nueva: si no, se encogería y volvería a ensancharse.
     fn awaiting_lyrics(&self) -> bool {
         self.settings.island_style.tinted()
             && self.lyrics_spring.target() == 1.0
@@ -2595,7 +2595,6 @@ impl App {
                 ..island::Indicators::default()
             }),
             output: self.media.is_some() && self.audio_device.is_some(),
-            lyrics: self.lyrics_spring.value,
             sending: share.as_ref().is_some_and(|s| s.sending),
             failed: share.as_ref().is_some_and(|s| s.failed.is_some()),
             dragging: share.as_ref().is_some_and(|s| s.drag.is_some()),
@@ -2884,38 +2883,51 @@ impl App {
             None => self.surface.full(),
         };
         self.surface.clear(dirty);
-        let blur_active = if self.settings.translucent
-            && !self.settings.island_style.opaque()
-            && !self.hidden_by_fullscreen()
-            && self.presence.value > 0.01
-        {
-            let (x, y, w, h, r) = island::backdrop_geometry(
+        // La píldora de la letra tapa lo que queda en el borde: ahí solo queda la zona del mouse.
+        let ghost = strip && self.projector.as_ref().is_some_and(Projector::covers);
+        // Mientras la isla se ve (también al entrar y salir) el desenfoque es suyo; al esconderse
+        // pasa a la píldora del notch y de la burbuja en cuanto sube por encima de ella. La línea
+        // de la tarjeta no lleva.
+        let outline = (self.presence.value > 0.01).then(|| {
+            island::backdrop_geometry(
                 sw as f32,
                 sh as f32,
                 self.scale,
                 self.spring.value,
                 self.presence.value,
                 shape,
-            );
+            )
+        });
+        let pill = island::rest_pill_geometry(sw as f32, self.scale).filter(|_| strip && !ghost);
+        let pill_free =
+            pill.filter(|pill| outline.is_none_or(|(_, y, _, h, _)| y + h <= pill.1 + pill.3));
+        let blurred = if self.settings.translucent && !self.hidden_by_fullscreen() {
+            pill_free.or(outline)
+        } else {
+            None
+        };
+        let blur_active = if let Some(outline) = blurred {
             self.backdrop.get_or_create().is_some_and(|backdrop| {
                 backdrop.show(
                     self.hwnd,
                     (self.pos.x, self.pos.y, sw, sh),
-                    (x, y, w, h, r),
+                    island::blur_clip(outline, self.settings.island_style),
                     (self.settings.blur_radius as f32 * self.scale).round() as u32,
                     // Opaco como el contenido: la isla entra y sale deslizándose.
                     1.0,
                 )
             })
-        } else if !self.settings.translucent || self.settings.island_style.opaque() {
-            self.backdrop.clear();
-            false
         } else {
-            if let Some(backdrop) = self.backdrop.as_mut() {
+            if !self.settings.translucent {
+                self.backdrop.clear();
+            } else if let Some(backdrop) = self.backdrop.as_mut() {
                 backdrop.hide();
             }
             false
         };
+        let pill_blur = blur_active && pill_free.is_some();
+        // Con la isla translúcida todavía encima, la píldora se vería como un parche: espera.
+        let strip_shown = strip && (pill.is_none() || pill_free.is_some() || !blur_active);
         let mut areas = island::draw(
             &mut self.surface.pixmap,
             self.scale,
@@ -3008,9 +3020,7 @@ impl App {
         // Solo se repinta si la letra se ve.
         let lyric_painting = lyric_painting && lyrics_area.is_some();
         let mut edge_ms = None;
-        // La píldora de la letra tapa lo que queda en el borde: ahí solo queda la zona del mouse.
-        let ghost = strip && self.projector.as_ref().is_some_and(Projector::covers);
-        if let (true, Some(m)) = (strip, self.media.as_ref()) {
+        if let (true, Some(m)) = (strip_shown, self.media.as_ref()) {
             let accent = m.cover.as_ref().map_or([255, 255, 255], |c| c.accent);
             let progress = m.timeline.map(|t| t.progress(m.playing));
             island::draw_edge_strip(
@@ -3022,6 +3032,7 @@ impl App {
                 m.cover.as_ref().map(|c| c.image.as_ref()),
                 m.playing,
                 ghost,
+                pill_blur,
                 self.settings.island_color,
             );
             // Se redibuja solo cuando la línea crece un píxel (en pausa, nunca).
@@ -3031,7 +3042,7 @@ impl App {
                 edge_ms = Some(ms.clamp(PROGRESS_MS, 5000));
             }
         }
-        if strip && self.media.is_none() {
+        if strip_shown && self.media.is_none() {
             island::draw_edge_strip(
                 &mut self.surface.pixmap,
                 self.scale,
@@ -3041,10 +3052,11 @@ impl App {
                 None,
                 false,
                 ghost,
+                pill_blur,
                 self.settings.island_color,
             );
         }
-        if strip && self.battery_low && !ghost {
+        if strip_shown && self.battery_low && !ghost {
             island::draw_edge_battery_marker(&mut self.surface.pixmap, self.scale);
         }
         self.surface.copy_area(dirty);
@@ -3909,14 +3921,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         // Clic en la píldora de la letra: con la isla escondida debajo solo queda la línea, así
         // que se abre como con un clic en ella.
-        projector::WM_PROJECTOR_CLICK => {
+        projector::WM_PROJECTOR_PRESS => {
             with_app(|app| {
                 if app.notice.is_some() || app.hidden_by_fullscreen() {
                     return;
                 }
-                app.reveal();
-                app.set_hovered(true);
-                app.update_expansion();
+                app.begin_drag_island(None);
             });
             LRESULT(0)
         }
@@ -4682,11 +4692,16 @@ mod tests {
                 settings.translucent = true;
             }
             // `NOCHO_PREVIEW_REST`: la isla en reposo, sonando y con la letra en el borde.
+            // Con el valor `pildora`, sin la letra: se ve la píldora de reposo.
             let rest = std::env::var_os("NOCHO_PREVIEW_REST").is_some();
             if rest {
                 settings.pinned_expanded = false;
-                settings.lyrics_projector = true;
+                settings.lyrics_projector =
+                    std::env::var("NOCHO_PREVIEW_REST").is_ok_and(|value| value != "pildora");
             }
+            // `NOCHO_PREVIEW_ACTION`: al segundo y medio, `esconder` la isla o activar la `letra`.
+            let mut action = std::env::var("NOCHO_PREVIEW_ACTION").ok();
+            let hides = action.as_deref() == Some("esconder");
             let mut app = App::new(hwnd, monitors::find(""), settings).unwrap();
             app.tray.remove();
             app.pos.y += 150;
@@ -4729,7 +4744,7 @@ mod tests {
                     title: "Bad Apple!!".into(),
                     artist: "nomico".into(),
                     album: String::new(),
-                    playing: rest,
+                    playing: rest || hides,
                     cover: Some(media::Cover {
                         accent: [240, 160, 112],
                         tones: media::tones_of(&test_art()),
@@ -4761,9 +4776,21 @@ mod tests {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(45);
-            let until = Instant::now() + Duration::from_secs(seconds);
+            let started = Instant::now();
+            let until = started + Duration::from_secs(seconds);
             let mut msg = MSG::default();
             while Instant::now() < until && GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if started.elapsed() > Duration::from_millis(1500) && action.take().is_some() {
+                    with_app(|app| {
+                        if hides {
+                            app.idle_hidden = true;
+                            app.update_visibility();
+                        } else {
+                            app.settings.lyrics_island = true;
+                            app.sync_lyrics_expansion();
+                        }
+                    });
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
                 ui::promote_timers();
@@ -5672,7 +5699,7 @@ mod tests {
                         sung: Some(12.0),
                         status: None,
                     }),
-                    style.tinted(),
+                    true,
                     color,
                     case.page,
                 )
@@ -5684,7 +5711,6 @@ mod tests {
                         empty_music: !case.media,
                         indicators_w: island::indicators_width(indicators),
                         output: case.media,
-                        lyrics: shape.lyrics,
                         sending: case.share.sending,
                         failed: case.share.failed.is_some(),
                         dragging: case.share.drag.is_some(),
@@ -5734,6 +5760,7 @@ mod tests {
                 Some(&cover),
                 true,
                 false,
+                true,
                 color,
             );
             surface.copy_to_dib();
@@ -5751,6 +5778,7 @@ mod tests {
                 Some(&cover),
                 false,
                 false,
+                false,
                 color,
             );
             surface.copy_to_dib();
@@ -5764,6 +5792,7 @@ mod tests {
                 [128, 132, 142],
                 true,
                 None,
+                false,
                 false,
                 false,
                 color,

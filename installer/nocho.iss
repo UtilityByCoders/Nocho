@@ -19,7 +19,7 @@
 
 #define AppName "Nocho"
 #define AppExe "nocho.exe"
-#define AppUrl "https://github.com/UtilityForCoders/Nocho"
+#define AppUrl "https://github.com/UtilityByCoders/Nocho"
 ; Mismo nombre de valor que usa la app en "Iniciar con Windows" (src/autostart.rs), así el
 ; menú de la bandeja muestra la opción marcada y el desinstalador puede quitarla.
 #define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
