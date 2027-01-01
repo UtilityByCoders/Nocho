@@ -59,7 +59,8 @@ fi
 cat <<EOF
 ## Si vienes de una versión anterior
 
-- Desde la **0.3.1 o posteriores**: te llega sola; haz clic en el aviso (o en el punto azul de la isla) para instalarla.
+- Desde la **0.14.0 o posteriores**, o entre la **0.3.1 y la 0.10.0**: te llega sola; haz clic en el aviso (o en el punto azul de la isla) para instalarla.
+- Entre la **0.10.1 y la 0.13.3**: descarga el instalador a mano una vez, porque el proyecto cambió de dirección en GitHub y esas versiones no la encuentran. Después, las siguientes llegan solas.
 - Desde la **0.3.0 o anteriores**: instala esta versión a mano una vez. Después, las siguientes llegan solas.
 
 ## Descargas

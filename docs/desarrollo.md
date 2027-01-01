@@ -73,7 +73,7 @@ Hasta la 0.8 la app se llamaba Notch Isla y usaba `Software\NotchIsla`, el valor
 
 Al minuto de abrirse y luego cada 6 horas, la app consulta el último release en GitHub. Si está instalada, descarga `nocho-setup-x.y.z.exe` en segundo plano y lo verifica contra el tamaño y el SHA-256 que publica GitHub. Al pulsar **Instalar** vuelve a consultar el último release (por si salió otro), anota la versión que instala y lanza una copia temporal de sí misma como ayudante, que corre el instalador en silencio y vuelve a abrir la isla aunque la instalación falle. Al abrirse, la isla avisa si se actualizó.
 
-Cada release publica además una copia del instalador llamada `notch-isla-setup-x.y.z.exe`: es el nombre que buscan Notch Isla 0.3.1 a 0.8 para actualizarse solas. Las rutas viejas del repositorio (`gportal21/notch-isla`, `UtilityForCoders/notch-isla` y `UtilityForCoders/Nocho`) redirigen a `UtilityByCoders/Nocho`, así que no hay que volver a crear un repositorio con esos nombres. El actualizador compara el nombre de la organización: las versiones de Nocho hasta la 0.13.3 buscan `UtilityForCoders` y ya no se actualizan solas.
+Cada release publica además una copia del instalador llamada `notch-isla-setup-x.y.z.exe`: es el nombre que buscan Notch Isla 0.3.1 a 0.8 para actualizarse solas. Las rutas viejas del repositorio (`gportal21/notch-isla`, `UtilityForCoders/notch-isla` y `UtilityForCoders/Nocho`) redirigen a `UtilityByCoders/Nocho`, así que no hay que volver a crear un repositorio con esos nombres. El actualizador compara el nombre de la organización: las versiones 0.10.1 a 0.13.3 buscan `UtilityForCoders` y ya no se actualizan solas. Las anteriores usan la API de GitHub, que sí sigue la redirección.
 
 ## Cómo está hecha
 
