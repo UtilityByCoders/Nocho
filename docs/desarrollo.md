@@ -49,6 +49,8 @@ El instalador no pide permisos de administrador: instala en `%LOCALAPPDATA%\Prog
 
 Conserva el AppId de Notch Isla, así actualiza encima de ella: la cierra si está abierta, borra su carpeta y sus accesos directos y quita su valor de inicio. Los ajustes y datos los migra la app al abrirse (`src/migration.rs`).
 
+Al abrirlo a mano no se ve el asistente de Inno Setup sino la ventana de la app (`src/setup_ui.rs`): el instalador extrae `nocho.exe` en su carpeta temporal, lo abre con `--instalador`, lee lo elegido e instala con su asistente invisible detrás. La ventana no instala ni ejecuta nada. Con `/CLASICO`, `/DIR="..."` (para instalar en otra carpeta), un lector de pantalla activo o si la ventana no llega a abrirse, aparece el asistente normal.
+
 ## Ícono
 
 El ícono (`assets/nocho.ico`) sale del logo `assets/nocho.png` (fondo transparente) y se incrusta en el `.exe` al compilar (`build.rs` + `app.rc`). El instalador usa el mismo archivo. Para regenerarlo después de cambiar el logo:

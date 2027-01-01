@@ -22,6 +22,7 @@ mod projector;
 mod routing;
 mod settings;
 mod settings_ui;
+mod setup_ui;
 mod share;
 mod share_identity;
 mod share_preview;
@@ -311,6 +312,11 @@ fn main() -> Result<()> {
         if args.get(1).map(String::as_str) == Some(update::UPDATER_FLAG) {
             update::run_updater(&args[2..]);
             return Ok(());
+        }
+
+        // Ventana de instalación, abierta por el instalador desde su carpeta temporal.
+        if args.get(1).map(String::as_str) == Some(setup_ui::FLAG) {
+            return setup_ui::run(&args[2..]);
         }
 
         // Una sola isla: si ya hay otra abierta, esta se cierra sin hacer nada.
