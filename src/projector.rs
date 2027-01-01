@@ -9,8 +9,8 @@
 //! falta para el próximo verso.
 //!
 //! Es una ventana aparte y layered: solo recibe clics donde está pintada la píldora. Debajo
-//! de ella la isla escondida es apenas una línea, así que un clic en la píldora le avisa a la
-//! isla (`WM_PROJECTOR_CLICK`) para que se abra, igual que un clic en la línea.
+//! de ella la isla escondida es apenas una línea, así que al apretar sobre la píldora le avisa
+//! a la isla (`WM_PROJECTOR_PRESS`): arrastrar la mueve y un clic la abre, como en la línea.
 
 use std::time::Instant;
 
@@ -238,6 +238,11 @@ impl Projector {
                 frames_drawn: 0,
             })
         }
+    }
+
+    #[cfg(test)]
+    pub fn window(&self) -> HWND {
+        self.hwnd
     }
 
     /// Cuánto se ve (0 = escondido, 1 = a la vista).
@@ -1036,9 +1041,9 @@ fn verse_format(dwrite: &IDWriteFactory, scale: f32) -> Result<IDWriteTextFormat
     Ok(format)
 }
 
-/// La ventana no recibe el mouse ni el teclado: todo va a `DefWindowProcW`.
-/// Clic en la píldora: se avisa a la isla guardada con `Projector::send_clicks_to`.
-pub const WM_PROJECTOR_CLICK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 22;
+/// Se apretó el botón sobre la píldora: la isla guardada con `Projector::send_clicks_to` toma
+/// el mouse, y desde ahí lo trata como en la línea (arrastrar la mueve, soltar la abre).
+pub const WM_PROJECTOR_PRESS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 22;
 
 extern "system" fn projector_proc(
     hwnd: HWND,
@@ -1048,17 +1053,18 @@ extern "system" fn projector_proc(
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, PostMessageW, GWLP_USERDATA, WM_LBUTTONUP,
+        GetWindowLongPtrW, SendMessageW, GWLP_USERDATA, WM_LBUTTONDOWN,
     };
-    if msg == WM_LBUTTONUP {
+    if msg == WM_LBUTTONDOWN {
         let island = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
         if island != 0 {
             unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(island as *mut core::ffi::c_void)),
-                    WM_PROJECTOR_CLICK,
-                    WPARAM(0),
-                    LPARAM(0),
+                // Sin encolar: la isla captura el mouse antes de que pueda soltarse el botón.
+                SendMessageW(
+                    HWND(island as *mut core::ffi::c_void),
+                    WM_PROJECTOR_PRESS,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(0)),
                 );
             }
         }

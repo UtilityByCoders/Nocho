@@ -718,6 +718,27 @@ fn isla_entra_y_sale_de_pantalla_completa(abierta: bool, fijada: bool) {
         let before = visible_windows();
         eprintln!("con letra: {before:?}");
 
+        if !abierta && !fijada {
+            // Apretar sobre la letra toma la isla para arrastrarla, como sobre la línea.
+            let mut letter = None;
+            with_app(|app| letter = app.projector.as_ref().map(|p| p.window()));
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                letter.expect("letra proyectada"),
+                windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN,
+                None,
+                None,
+            );
+            with_app(|app| {
+                assert!(
+                    app.drag_island.is_some(),
+                    "la letra debe iniciar el arrastre"
+                );
+                assert!(app.idle_hidden, "apretar todavía no abre la isla");
+                app.drag_island = None;
+                let _ = ReleaseCapture();
+            });
+        }
+
         // La app en primer plano pasa a pantalla completa (como lo detecta el sondeo).
         with_app(|app| app.set_fullscreen(true));
         pump(Duration::from_millis(800));

@@ -3915,14 +3915,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         // Clic en la píldora de la letra: con la isla escondida debajo solo queda la línea, así
         // que se abre como con un clic en ella.
-        projector::WM_PROJECTOR_CLICK => {
+        projector::WM_PROJECTOR_PRESS => {
             with_app(|app| {
                 if app.notice.is_some() || app.hidden_by_fullscreen() {
                     return;
                 }
-                app.reveal();
-                app.set_hovered(true);
-                app.update_expansion();
+                app.begin_drag_island(None);
             });
             LRESULT(0)
         }
