@@ -791,7 +791,7 @@ impl App {
     }
 
     /// En Portada, al cambiar de canción con la letra a la vista, la tarjeta conserva la forma
-    /// mientras llega la nueva: si no, volvería a la carátula y otra vez a la letra.
+    /// mientras llega la nueva: si no, se encogería y volvería a ensancharse.
     fn awaiting_lyrics(&self) -> bool {
         self.settings.island_style.tinted()
             && self.lyrics_spring.target() == 1.0
@@ -2589,7 +2589,6 @@ impl App {
                 ..island::Indicators::default()
             }),
             output: self.media.is_some() && self.audio_device.is_some(),
-            lyrics: self.lyrics_spring.value,
             sending: share.as_ref().is_some_and(|s| s.sending),
             failed: share.as_ref().is_some_and(|s| s.failed.is_some()),
             dragging: share.as_ref().is_some_and(|s| s.drag.is_some()),
@@ -5678,7 +5677,6 @@ mod tests {
                         empty_music: !case.media,
                         indicators_w: island::indicators_width(indicators),
                         output: case.media,
-                        lyrics: shape.lyrics,
                         sending: case.share.sending,
                         failed: case.share.failed.is_some(),
                         dragging: case.share.drag.is_some(),

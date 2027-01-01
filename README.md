@@ -87,7 +87,7 @@ Las conexiones van cifradas y solo tus equipos vinculados pueden enviarte cosas.
 - **Arrástrala** hacia los lados si la quieres en otro lugar del borde; doble clic la vuelve al centro.
 - **Elige la pantalla** donde va, si tienes más de una.
 - **Elige el diseño** de la isla por su silueta en Configuración › Apariencia: **Tarjeta** (flotante, con la línea en el borde al reposar), **Notch** (opaca y pegada al borde de la pantalla) o **Burbuja** (una píldora flotante que, abierta, es más angosta, sin pestañas arriba y con controles grandes; las páginas se cambian abajo). En reposo, el notch y la burbuja muestran la carátula, el avance y las barras.
-- **O el diseño Portada**: en reposo es la misma línea del borde y, al abrirla, una tarjeta con la carátula en grande, todos los controles y el volumen, sobre un degradado translúcido con los colores de la portada de la canción. Con el botón de letra, la carátula se encoge y los versos ocupan su lugar. Solo lleva el reproductor, sin pestañas; Compartir sigue en el clic derecho.
+- **O el diseño Portada**: en reposo es la misma línea del borde y, al abrirla, una tarjeta con la carátula en grande, todos los controles y el volumen, sobre un degradado translúcido con los colores de la portada de la canción. Con el botón de letra, la tarjeta se ensancha y los versos corren a la derecha, sin achicar la carátula. Solo lleva el reproductor, sin pestañas; Compartir sigue en el clic derecho.
 - **Personaliza el color** de la isla, en cualquiera de sus diseños, y el **desenfoque del fondo**, o déjala opaca.
 - **Ábrela al pasar el puntero** en lugar de con un clic, si lo prefieres.
 

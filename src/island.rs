@@ -12,7 +12,7 @@
 //! de arriba fundidas en él; la burbuja es una píldora flotante. En reposo, la tarjeta
 //! deja la línea del borde y los otros dos, una píldora con la carátula, el avance y las barras.
 //! Portada es una tarjeta más angosta teñida con el color de la carátula, que se ve en grande;
-//! al activar la letra se transforma: la carátula se encoge y los versos ocupan su lugar. Solo
+//! al activar la letra se ensancha hasta quedar cuadrada, con los versos a la derecha. Solo
 //! lleva el reproductor, sin pestañas: las demás páginas y los avisos se ven como en la tarjeta.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -239,7 +239,7 @@ pub fn width() -> f32 {
 /// Ancho lógico de la isla abierta con esta forma, sin contar los avisos.
 pub fn open_width(shape: Shape) -> f32 {
     if tinted_player(shape) {
-        player(shape).w
+        player().w + COVER_LYRICS_W * shape.lyrics.clamp(0.0, 1.15)
     } else {
         width()
     }
@@ -273,24 +273,13 @@ struct Player {
     lyrics: (f32, f32, f32),
     /// Una línea fina separa la letra de los controles.
     divider: bool,
-    /// Se ven las barras de audio, el ícono de la app y los puntos de las otras apps.
+    /// Se ven las barras de audio, el ícono de la app y el ícono de la app.
     bars: bool,
     badge: bool,
-    dots: bool,
-    /// Hay barra de progreso con sus tiempos.
-    seek: bool,
-    /// Caben los botones de aleatorio y repetir.
-    modes: bool,
     /// Dónde va el botón de letra (x, centro vertical), si no es en la fila de los controles.
     lyrics_at: Option<(f32, f32)>,
-    /// Opacidad de lo que solo tiene la portada (avance, volumen, aleatorio y repetir) y del
-    /// título, que cambia de lugar: menos de 1 mientras la tarjeta se transforma.
-    extras: f32,
-    text_alpha: f32,
     /// Barra de volumen: (x, centro vertical, ancho).
     volume: Option<(f32, f32, f32)>,
-    /// Botón de la salida de audio: [x, y, ancho, alto]. En la tarjeta va en la cabecera.
-    output: Option<[f32; 4]>,
 }
 
 const CARD_PLAYER: Player = Player {
@@ -314,14 +303,8 @@ const CARD_PLAYER: Player = Player {
     divider: true,
     bars: true,
     badge: true,
-    dots: true,
-    seek: true,
-    modes: true,
     lyrics_at: None,
-    extras: 1.0,
-    text_alpha: 1.0,
     volume: None,
-    output: None,
 };
 
 /// Margen lateral de la burbuja.
@@ -364,76 +347,34 @@ const COVER_PLAYER: Player = Player {
     play_r: 23.0,
     lyrics_at: Some((212.0, 406.0)),
     compact_h: 434.0,
-    // Con la letra es más baja: los versos ocupan el lugar de la carátula.
-    lyrics: (72.0, -64.0, 0.0),
+    // La letra va a la derecha (`COVER_LYRICS`): el alto no cambia.
+    lyrics: (0.0, 0.0, 0.0),
     divider: false,
     bars: false,
     badge: false,
     volume: Some((38.0, 375.0, 164.0)),
-    output: Some([58.0, 392.0, 124.0, 28.0]),
     ..CARD_PLAYER
 };
 
-/// Portada con la letra: la canción arriba, los versos y, abajo, los controles principales.
-const COVER_LYRICS_PLAYER: Player = Player {
-    w: 288.0,
-    cover: (16.0, 16.0, 46.0, 10.0),
-    text: (74.0, 38.0, 230.0),
-    buttons_cy: 336.0,
-    gaps: (46.0, 90.0),
-    lyrics_at: Some((254.0, 336.0)),
-    dots: false,
-    seek: false,
-    modes: false,
-    volume: None,
-    output: Some([240.0, 23.0, 32.0, 32.0]),
-    ..COVER_PLAYER
-};
-/// Lo que ocupan los controles debajo de los versos.
-const LYRICS_FOOTER: f32 = 62.0;
+/// Ancho lógico que suma la letra a la derecha de Portada: la tarjeta queda cuadrada.
+const COVER_LYRICS_W: f32 = COVER_PLAYER.compact_h - COVER_PLAYER.w;
+/// Columna de los versos de Portada: borde izquierdo, ancho y margen de arriba y de abajo.
+const COVER_LYRICS: (f32, f32, f32) = (COVER_PLAYER.w + 6.0, COVER_LYRICS_W - 6.0 - 16.0, 16.0);
 
-/// Portada a medio camino (`t`) entre la carátula grande y la letra. La carátula, los controles
-/// y el botón de letra se deslizan de un lugar a otro; lo demás se desvanece y aparece en el suyo.
-fn cover_player(t: f32) -> Player {
-    let t = t.clamp(0.0, 1.0);
-    let (from, to) = (COVER_PLAYER, COVER_LYRICS_PLAYER);
-    let mix = |a: f32, b: f32| a + (b - a) * t;
-    let leaving = (1.0 - t * 4.0).clamp(0.0, 1.0);
-    let (ax, ay, aw, ar) = from.cover;
-    let (bx, by, bw, br) = to.cover;
-    Player {
-        w: mix(from.w, to.w),
-        cover: (mix(ax, bx), mix(ay, by), mix(aw, bw), mix(ar, br)),
-        buttons_cy: mix(from.buttons_cy, to.buttons_cy),
-        gaps: (mix(from.gaps.0, to.gaps.0), from.gaps.1),
-        lyrics_at: from
-            .lyrics_at
-            .zip(to.lyrics_at)
-            .map(|(a, b)| (mix(a.0, b.0), mix(a.1, b.1))),
-        extras: leaving,
-        text_alpha: leaving.max(1.0 - (1.0 - t) / 0.2),
-        ..if t < 0.5 { from } else { to }
-    }
-}
-
-fn player(shape: Shape) -> Player {
+fn player() -> Player {
     match style() {
         IslandStyle::Card | IslandStyle::Notch => CARD_PLAYER,
         IslandStyle::Bubble => BUBBLE_PLAYER,
-        IslandStyle::Cover => cover_player(shape.lyrics),
+        IslandStyle::Cover => COVER_PLAYER,
     }
 }
 
-/// Botón de la salida de audio de Portada (lo dibuja `workspace`) y su opacidad, según el
-/// avance de la letra.
-pub fn tinted_output(lyrics: f32) -> ([f32; 4], f32) {
-    let player = cover_player(lyrics);
-    (player.output.unwrap_or_default(), player.text_alpha)
-}
+/// Botón de la salida de audio de Portada (lo dibuja `workspace`).
+pub const TINTED_OUTPUT: [f32; 4] = [58.0, 392.0, 124.0, 28.0];
 
 /// La carátula se ve grande: hace falta la imagen de más resolución.
 pub fn large_cover(shape: Shape) -> bool {
-    tinted_player(shape) && shape.lyrics < 0.95
+    tinted_player(shape)
 }
 
 /// Tamaño lógico de la ventana: cabe el cuadro expandido más la separación superior y el rebote.
@@ -445,7 +386,7 @@ pub fn window_size() -> (f32, f32) {
         .max(BUBBLE_PLAYER.compact_h + BUBBLE_PLAYER.lyrics.1)
         .max(COVER_PLAYER.compact_h);
     (
-        ISLAND_W * OVERSHOOT + 16.0,
+        ISLAND_W.max(COVER_PLAYER.w + COVER_LYRICS_W) * OVERSHOOT + 16.0,
         TOP_GAP + tallest * OVERSHOOT + 16.0,
     )
 }
@@ -1253,7 +1194,7 @@ fn geometry(max_w: f32, max_h: f32, scale: f32, p: f32, presence: f32, shape: Sh
         r: (lerp(rest.2, open_radius(shape)) * scale).clamp(0.0, (w / 2.0).min(h / 2.0)),
         alpha: content_alpha(p, shape),
         scale,
-        player: player(shape),
+        player: player(),
     }
 }
 
@@ -1281,7 +1222,7 @@ fn expanded_size(shape: Shape) -> (f32, f32) {
     } else if shape.empty_music {
         crate::workspace::page_height(crate::workspace::Page::Music)
     } else {
-        let player = player(shape);
+        let player = player();
         player.compact_h + player.lyrics.1 * shape.lyrics.clamp(-0.1, 1.15)
     };
     (
@@ -1316,7 +1257,7 @@ pub fn bounds(
     if g.alpha > 0.0 {
         let (w, mut h) = expanded_size(shape);
         if shape.notice < 1.0 && shape.player() {
-            h = h.max(player(shape).compact_h);
+            h = h.max(player().compact_h);
         }
         let (w, h) = (w * OVERSHOOT * scale, h * OVERSHOOT * scale);
         x0 = x0.min((max_w - w) / 2.0);
@@ -1386,8 +1327,8 @@ fn button_centers(
     .into_iter()
     .filter(move |(button, _, _)| match button {
         Button::Lyrics => lyrics_available && player.lyrics_button,
-        Button::Shuffle => modes.0 && player.modes,
-        Button::Repeat => modes.1 && player.modes,
+        Button::Shuffle => modes.0,
+        Button::Repeat => modes.1,
         _ => true,
     })
 }
@@ -1446,7 +1387,7 @@ pub fn hit_test(
             return Some(Hit::Volume(((x - bx) / bw.max(1.0)).clamp(0.0, 1.0)));
         }
     }
-    if seekable && g.player.seek {
+    if seekable {
         let (bx, by, bw) = g.progress_bar();
         let margin = 4.0 * scale;
         if (y - by).abs() <= PROGRESS_HIT * scale && x >= bx - margin && x <= bx + bw + margin {
@@ -1705,7 +1646,7 @@ pub fn draw(
         if let Some(icon) = app_icon.filter(|_| player.badge) {
             draw_app_badge(pixmap, icon, cover_x + size, cover_y + size, s, g.alpha);
         }
-        if count > 1 && player.dots {
+        if count > 1 {
             draw_session_dots(pixmap, &g, index, count);
         }
     }
@@ -1716,11 +1657,7 @@ pub fn draw(
         let modes = (c.shuffle.is_some(), c.repeat.is_some());
         for (button, cx, cy) in button_centers(&g, s, c.lyrics_available, modes) {
             let alpha = if tinted {
-                let extras = match button {
-                    Button::Shuffle | Button::Repeat => player.extras,
-                    _ => 1.0,
-                };
-                extras * g.fits((cy - g.y0) / s + 18.0)
+                g.fits((cy - g.y0) / s + 18.0)
             } else {
                 g.alpha * ((g.y0 + g.h - cy) / s - 26.0).clamp(0.0, 7.0) / 7.0
             };
@@ -1737,7 +1674,7 @@ pub fn draw(
         if let Some(volume) = player.volume {
             draw_volume_bar(pixmap, &g, volume, c.volume, color);
         }
-        if let Some(progress) = c.progress.filter(|_| player.seek) {
+        if let Some(progress) = c.progress {
             draw_progress(pixmap, &g, c.seek_hover.is_some(), progress, color);
             if let Some((fraction, label)) = &c.seek_hover {
                 // Punto donde caería el salto; el tiempo lo escribe DirectWrite encima.
@@ -1763,17 +1700,17 @@ pub fn draw(
         x: text_x,
         w: text_w,
         cy: g.y0 + player.text.1 * s,
-        alpha: player.text_alpha * g.fits(player.text.1 + 20.0),
+        alpha: g.fits(player.text.1 + 20.0),
     };
 
     // Áreas de texto: tiempos
-    let time_area = time_info.filter(|_| player.seek).map(|ti| TimeArea {
+    let time_area = time_info.map(|ti| TimeArea {
         cur_x: g.x0 + player.time.0 * s,
         rem_x: g.x0 + player.time.1 * s,
         y: g.y0 + player.time.2 * s,
         current: ti.current,
         remaining: ti.remaining,
-        alpha: player.extras * g.fits(player.time.2 + 16.0),
+        alpha: g.fits(player.time.2 + 16.0),
     });
 
     // Áreas de texto: letras a la derecha cuando hay letra disponible
@@ -1787,19 +1724,20 @@ pub fn draw(
                 let alpha = g.alpha * ((lyrics_p - 0.4) / 0.6).clamp(0.0, 1.0);
                 let (top, extra, half) = player.lyrics;
                 if tinted {
-                    // Entre la cabecera y los controles, cuando la carátula ya dejó el lugar.
-                    let alpha = g.alpha * ((lyrics_p - 0.75) / 0.25).clamp(0.0, 1.0);
-                    let (y0, y1) = (g.y0 + top * s, g.y0 + g.h - LYRICS_FOOTER * s);
+                    // A la derecha del reproductor, cuando la tarjeta ya se ensanchó hasta ahí.
+                    let (x, w, margin) = COVER_LYRICS;
+                    let room = (g.w / s - x - w) / 12.0;
+                    let (y0, y1) = (g.y0 + margin * s, g.y0 + g.h - margin * s);
                     return Some(LyricsArea {
-                        x: g.x0 + 18.0 * s,
-                        w: (player.w - 36.0) * s,
+                        x: g.x0 + x * s,
+                        w: w * s,
                         cy: (y0 + y1) / 2.0,
                         half_height: ((y1 - y0) / 2.0).max(0.0),
                         lines: li.lines,
                         shift: li.shift,
                         sung: li.sung,
                         status: li.status,
-                        alpha,
+                        alpha: g.alpha * room.clamp(0.0, 1.0),
                         tall: true,
                     });
                 }
@@ -2413,7 +2351,7 @@ fn draw_session_dots(pixmap: &mut Pixmap, g: &Geometry, index: usize, count: usi
     };
     for i in 0..count {
         let a = if i == index { 255.0 } else { 90.0 };
-        paint.set_color_rgba8(255, 255, 255, (g.alpha * g.player.extras * a) as u8);
+        paint.set_color_rgba8(255, 255, 255, (g.alpha * a) as u8);
         fill_circle(pixmap, &paint, first + gap * i as f32, cy, r);
     }
 }
@@ -2438,7 +2376,7 @@ fn draw_progress(
         anti_alias: true,
         ..Default::default()
     };
-    let alpha = g.player.extras * g.fits(g.player.progress.1 + 4.0);
+    let alpha = g.fits(g.player.progress.1 + 4.0);
     paint.set_color_rgba8(255, 255, 255, (alpha * 48.0) as u8);
     fill_rounded_rect(pixmap, &paint, bar_x, y, bar_w, h, h / 2.0);
 
@@ -2457,7 +2395,7 @@ fn draw_volume_bar(
     color: crate::settings::IslandColor,
 ) {
     let s = g.scale;
-    let alpha = g.player.extras * g.fits(cy + 8.0);
+    let alpha = g.fits(cy + 8.0);
     let (x, y, w) = (g.x0 + x * s, g.y0 + cy * s, w * s);
     let h = 4.0 * s;
     let mut paint = Paint {
@@ -2586,7 +2524,7 @@ fn draw_button(
         // más grande.
         if hovered {
             paint.set_color_rgba8(255, 255, 255, (alpha * 30.0) as u8);
-            fill_circle(pixmap, &paint, cx, cy, player(Shape::default()).play_r * s);
+            fill_circle(pixmap, &paint, cx, cy, player().play_r * s);
         }
     } else if button == Button::PlayPause {
         // El único botón relleno: lo principal se ve primero.
@@ -3137,10 +3075,9 @@ mod tests {
         }
     }
 
-    /// En Portada, con la carátula grande y con la letra, cada control responde en su lugar, no
-    /// pisa a otro y lo que no se ve tampoco recibe clics.
+    /// En Portada, sin letra y con ella, cada control responde en su lugar y no pisa a otro.
     #[test]
-    fn portada_responde_solo_a_lo_que_muestra() {
+    fn portada_responde_en_cada_control() {
         set_style(IslandStyle::Cover);
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let (w, h) = window_size();
@@ -3170,7 +3107,7 @@ mod tests {
                     )
                 };
                 let buttons: Vec<_> = button_centers(&g, scale, true, (true, true)).collect();
-                assert_eq!(buttons.len(), if lyrics == 0.0 { 6 } else { 4 });
+                assert_eq!(buttons.len(), 6);
                 for &(button, x, y) in &buttons {
                     assert_eq!(hit(x, y), Some(Hit::Button(button)));
                     assert!(x - BUTTON_RADIUS * scale >= g.x0, "{button:?}");
@@ -3185,17 +3122,15 @@ mod tests {
                 }
                 let mut found = (false, false);
                 for y in 0..h as u32 {
-                    match hit(g.x0 + g.w / 2.0, y as f32) {
+                    match hit(g.x0 + g.player.w / 2.0 * scale, y as f32) {
                         Some(Hit::Seek(_)) => found.0 = true,
                         Some(Hit::Volume(_)) => found.1 = true,
                         _ => {}
                     }
                 }
-                let shown = lyrics == 0.0;
-                assert_eq!(found, (shown, shown));
+                assert_eq!(found, (true, true));
                 // La salida de audio queda dentro de la tarjeta y libre de los demás.
-                let ([x, y, bw, bh], alpha) = tinted_output(lyrics);
-                assert_eq!(alpha, 1.0);
+                let [x, y, bw, bh] = TINTED_OUTPUT;
                 assert!((x + bw) * scale <= g.w && (y + bh) * scale <= g.h);
                 let (ox, oy) = (g.x0 + (x + bw / 2.0) * scale, g.y0 + (y + bh / 2.0) * scale);
                 for side in [-0.5, 0.0, 0.5] {
@@ -3215,33 +3150,60 @@ mod tests {
         }
     }
 
-    /// Al transformarse, la carátula nunca se sale de la tarjeta ni el título se ve a mitad de
-    /// camino, cuando todavía lo taparía.
+    /// La letra ensancha Portada hasta un cuadrado sin mover ni achicar la carátula; los versos
+    /// van a la derecha del reproductor y no se ven hasta que caben en la tarjeta.
     #[test]
-    fn portada_se_transforma_en_letra_sin_encimar() {
+    fn portada_se_ensancha_con_la_letra_a_la_derecha() {
         set_style(IslandStyle::Cover);
-        for step in 0..=20 {
-            let t = step as f32 / 20.0;
-            let shape = Shape {
-                lyrics: t,
-                ..Shape::default()
-            };
-            let player = player(shape);
-            let (_, height) = expanded_size(shape);
-            let (x, y, side, _) = player.cover;
-            assert!(x + side < player.w && y + side < height, "{t}");
-            assert!(player.buttons_cy + BUTTON_RADIUS < height, "{t}");
-            assert!((0.0..=1.0).contains(&player.text_alpha));
-            if (0.25..=0.8).contains(&t) {
-                assert!(player.text_alpha < 0.01 && player.extras < 0.01, "{t}");
-            }
-        }
-        // El rebote del resorte no saca nada de lugar.
-        let past = Shape {
-            lyrics: 1.1,
+        let scale = 1.5;
+        let (w, h) = window_size();
+        let (w, h) = ((w * scale).ceil(), (h * scale).ceil());
+        let at = |lyrics| Shape {
+            lyrics,
             ..Shape::default()
         };
-        assert_eq!(player(past).cover, COVER_LYRICS_PLAYER.cover);
+        let (side, height) = expanded_size(at(1.0));
+        assert_eq!(side, height);
+        assert_eq!(height, expanded_size(at(0.0)).1);
+        let (x0, y0, cover) = geometry(w, h, scale, 1.0, 1.0, at(0.0)).cover_rect();
+        for step in 0..=22 {
+            let shape = at(step as f32 / 20.0);
+            assert!(large_cover(shape));
+            let g = geometry(w, h, scale, 1.0, 1.0, shape);
+            let (x, y, size) = g.cover_rect();
+            assert_eq!((y, size), (y0, cover));
+            assert!(x <= x0, "la carátula solo acompaña al borde izquierdo");
+            let mut image = Pixmap::new(w as u32, h as u32).unwrap();
+            let areas = draw(
+                &mut image,
+                scale,
+                1.0,
+                1.0,
+                shape,
+                None,
+                Indicators::default(),
+                None,
+                None,
+                None,
+                0.0,
+                None,
+                Some(LyricsInfo {
+                    lines: vec![(0, "Verso".into())],
+                    shift: 0.0,
+                    sung: None,
+                    status: None,
+                }),
+                true,
+                crate::settings::IslandColor::default(),
+                crate::workspace::Page::Music,
+            )
+            .unwrap();
+            let Some(area) = areas.lyrics else { continue };
+            assert!(area.x >= g.x0 + g.player.w * scale);
+            assert!(area.cy + area.half_height <= g.y0 + g.h);
+            assert!(area.alpha == 0.0 || area.x + area.w <= g.x1(), "{shape:?}");
+            assert!(shape.lyrics < 1.0 || area.alpha == 1.0);
+        }
     }
 
     /// Las otras páginas y la música vacía no caben en la tarjeta angosta: usan la de siempre.

@@ -36,7 +36,7 @@ pub enum IslandStyle {
     Bubble,
     // Se guarda la posición en el registro: los diseños nuevos van siempre al final.
     /// Tarjeta teñida con el color de la carátula, que se ve en grande; con la letra activada,
-    /// los versos ocupan su lugar. En reposo, la línea del borde.
+    /// se ensancha y los versos van a la derecha. En reposo, la línea del borde.
     Cover,
 }
 
