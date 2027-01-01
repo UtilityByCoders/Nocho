@@ -199,6 +199,25 @@ struct Motion {
     reshaping: bool,
 }
 
+/// Opacidad (0 a 1) del nivel de volumen mostrado de `since` a `until`, y en cuántos ms hay que
+/// dibujar de nuevo: seguido mientras aparece o se va, y nunca mientras está quieto. `None` si ya
+/// no se ve.
+fn volume_fade(since: Instant, until: Instant, now: Instant) -> Option<(f32, u32)> {
+    const IN: Duration = Duration::from_millis(120);
+    const OUT: Duration = Duration::from_millis(250);
+    let left = until.checked_duration_since(now).filter(|d| !d.is_zero())?;
+    let age = now.saturating_duration_since(since);
+    let shown = (age.as_secs_f32() / IN.as_secs_f32())
+        .min(left.as_secs_f32() / OUT.as_secs_f32())
+        .clamp(0.0, 1.0);
+    let next = if shown < 1.0 {
+        FRAME_MS
+    } else {
+        ((left - OUT).as_millis() as u32).max(FRAME_MS)
+    };
+    Some((shown, next))
+}
+
 /// Tiempo de la canción como minutos y segundos ("03:07").
 fn clock(secs: f32) -> String {
     let secs = secs.max(0.0).round() as u32;
@@ -626,8 +645,8 @@ struct App {
     /// Se está arrastrando esa barra: controles de la app (vacío = el volumen general), para no
     /// buscarlos en cada movimiento.
     volume_drag: Option<Vec<ISimpleAudioVolume>>,
-    /// Hasta cuándo se muestra el nivel de volumen en la isla.
-    volume_until: Option<Instant>,
+    /// Desde cuándo y hasta cuándo se muestra el nivel de volumen en la isla.
+    volume_shown: Option<(Instant, Instant)>,
     /// Versión nueva publicada en GitHub, si la hay (se ofrece en el menú de la bandeja).
     update: Option<update::Update>,
     /// Se ocultó sola por no usarse; vuelve al tocar el borde superior con el mouse.
@@ -744,7 +763,7 @@ impl App {
             volume_level: 0.0,
             app_level: 0.0,
             volume_drag: None,
-            volume_until: None,
+            volume_shown: None,
             update: None,
             idle_hidden: true,
             pressed: None,
@@ -1788,10 +1807,20 @@ impl App {
             if !general {
                 self.app_level = level;
             }
-            self.volume_level = level;
-            self.volume_until = Some(Instant::now() + VOLUME_SHOW);
-            self.redraw();
+            self.show_volume(level);
         }
+    }
+
+    /// Muestra `level` un momento. Si ya se veía, sigue a la vista sin volver a aparecer.
+    fn show_volume(&mut self, level: f32) {
+        let now = Instant::now();
+        let since = self
+            .volume_shown
+            .filter(|(since, until)| volume_fade(*since, *until, now).is_some())
+            .map_or(now, |(since, _)| since);
+        self.volume_level = level;
+        self.volume_shown = Some((since, now + VOLUME_SHOW));
+        self.redraw();
     }
 
     /// Lee el volumen de la app que suena para la barra del diseño Portada (los demás no la
@@ -1833,7 +1862,7 @@ impl App {
         if let (Some(volume), Some(controls)) = (&self.volume, &self.volume_drag) {
             if volume.set_level(controls, level).is_ok() {
                 self.app_level = level;
-                self.redraw();
+                self.show_volume(level);
             }
         }
     }
@@ -2665,14 +2694,10 @@ impl App {
         let media = self.media.as_ref();
         let cover = media.and_then(|m| m.cover.as_ref());
         let now = Instant::now();
-        let volume = self.volume_until.and_then(|until| {
-            if now < until {
-                let remaining = until.saturating_duration_since(now).as_secs_f32();
-                let fade = (remaining / 0.25).clamp(0.0, 1.0);
-                Some((self.volume_level, fade))
-            } else {
-                None
-            }
+        // Nivel, opacidad y cuándo vuelve a cambiar lo que se ve.
+        let volume = self.volume_shown.and_then(|(since, until)| {
+            let (shown, next) = volume_fade(since, until, now)?;
+            Some((self.volume_level, shown, next))
         });
         let pressed = self.pressed.and_then(|(button, at)| {
             let t = at.elapsed().as_secs_f32() / island::PRESS_SECS;
@@ -2738,7 +2763,11 @@ impl App {
                 .map(|(fraction, t)| (fraction, clock(fraction * t.duration))),
             accent: cover.map_or([255, 255, 255], |c| c.accent),
             tones: cover.map(|c| c.tones),
-            volume: self.app_level,
+            // Con Ctrl se cambia el volumen general: la barra lo muestra y después vuelve.
+            volume: volume.map_or(self.app_level, |(level, shown, _)| {
+                self.app_level + (level - self.app_level) * shown
+            }),
+            volume_active: volume.map_or(0.0, |(_, shown, _)| shown),
             progress: m
                 .timeline
                 .map(|t| self.dragging.unwrap_or_else(|| t.progress(m.playing))),
@@ -2750,13 +2779,11 @@ impl App {
             repeat: m.repeat,
         });
         // El contenido expandido (y con él la barra) se ve a partir de ~55 % de la expansión.
-        // Mientras se muestra el volumen también hace falta redibujar: para quitarlo a tiempo.
-        let progress = (self.visible
+        let progress = self.visible
             && playing
             && show_player
             && self.spring.value > 0.55
-            && self.media.as_ref().is_some_and(|m| m.timeline.is_some()))
-            || volume.is_some();
+            && self.media.as_ref().is_some_and(|m| m.timeline.is_some());
         // Ancho del texto del aviso, para centrar ícono y texto en la isla.
         let notice_text_w = notice.map_or(0.0, |n| {
             self.text.get_or_init(|| TextRenderer::new(self.scale).ok());
@@ -2987,6 +3014,10 @@ impl App {
                     timer: self.timer_view(),
                     water: self.water.progress(self.settings.water_goal_ml),
                     custom_minutes: self.settings.timer_minutes,
+                    // Con la isla ya abierta: antes, la cabecera todavía está creciendo.
+                    volume: volume
+                        .filter(|_| bounds.2 >= (island::open_width(shape) - 0.5) * self.scale)
+                        .map(|(level, shown, _)| (level, shown)),
                 };
                 let labels = workspace::draw(
                     &mut self.surface.pixmap,
@@ -2997,19 +3028,6 @@ impl App {
                     &view,
                     self.settings.island_color,
                 );
-                // El volumen se ve sobre el separador de la cabecera, en cualquier página.
-                if let Some((level, fade)) =
-                    volume.filter(|_| bounds.2 >= (island::open_width(shape) - 0.5) * self.scale)
-                {
-                    workspace::draw_volume(
-                        &mut self.surface.pixmap,
-                        bounds,
-                        self.scale,
-                        alpha * fade,
-                        level,
-                        self.settings.island_color,
-                    );
-                }
                 if let Some(areas) = areas.as_mut() {
                     areas.labels.extend(labels);
                 }
@@ -3340,7 +3358,7 @@ impl App {
         }
         self.place_notice_card();
         Motion {
-            scroll_ms,
+            scroll_ms: scroll_ms.into_iter().chain(volume.map(|v| v.2)).min(),
             bars,
             progress,
             edge_ms,
@@ -4699,9 +4717,11 @@ mod tests {
                 settings.lyrics_projector =
                     std::env::var("NOCHO_PREVIEW_REST").is_ok_and(|value| value != "pildora");
             }
-            // `NOCHO_PREVIEW_ACTION`: al segundo y medio, `esconder` la isla o activar la `letra`.
+            // `NOCHO_PREVIEW_ACTION`: al segundo y medio, `esconder` la isla, activar la `letra` o
+            // cambiar el `volumen`.
             let mut action = std::env::var("NOCHO_PREVIEW_ACTION").ok();
             let hides = action.as_deref() == Some("esconder");
+            let louder = action.as_deref() == Some("volumen");
             let mut app = App::new(hwnd, monitors::find(""), settings).unwrap();
             app.tray.remove();
             app.pos.y += 150;
@@ -4785,6 +4805,8 @@ mod tests {
                         if hides {
                             app.idle_hidden = true;
                             app.update_visibility();
+                        } else if louder {
+                            app.show_volume(0.64);
                         } else {
                             app.settings.lyrics_island = true;
                             app.sync_lyrics_expansion();
@@ -4799,6 +4821,22 @@ mod tests {
             APP.with(|cell| cell.borrow_mut().take());
             let _ = DestroyWindow(hwnd);
         }
+    }
+
+    #[test]
+    fn el_volumen_aparece_se_queda_quieto_y_se_va() {
+        let since = Instant::now();
+        let until = since + VOLUME_SHOW;
+        let at = |ms| volume_fade(since, until, since + Duration::from_millis(ms));
+        let (shown, next) = at(60).unwrap();
+        assert!((0.4..0.6).contains(&shown));
+        assert_eq!(next, FRAME_MS);
+        // Quieto: un solo cuadro más, cuando empieza a irse.
+        assert_eq!(at(300), Some((1.0, 650)));
+        let (shown, next) = at(1100).unwrap();
+        assert!((0.3..0.5).contains(&shown));
+        assert_eq!(next, FRAME_MS);
+        assert_eq!(at(1200), None);
     }
 
     #[test]
@@ -5502,6 +5540,7 @@ mod tests {
         let player = |shuffle| island::Controls {
             tones: Some(media::tones_of(&art)),
             volume: 0.8,
+            volume_active: 0.0,
             playing: true,
             hovered: None,
             seek_hover: None,
@@ -5724,6 +5763,7 @@ mod tests {
                     }),
                     water: "750 de 2000 ml".into(),
                     custom_minutes: 20,
+                    volume: None,
                 };
                 let labels =
                     workspace::draw(&mut surface.pixmap, bounds, scale, 1.0, None, &view, color);
@@ -5834,6 +5874,7 @@ mod tests {
                 Some(island::Controls {
                     tones: None,
                     volume: 0.5,
+                    volume_active: 0.0,
                     playing: true,
                     hovered: None,
                     seek_hover: None,

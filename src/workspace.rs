@@ -109,6 +109,8 @@ pub struct View<'a> {
     pub water: String,
     /// Duración elegida en Configuración para el temporizador personalizado.
     pub custom_minutes: u32,
+    /// Mientras se cambia el volumen: nivel y opacidad (0 a 1) con la que ocupa la cabecera.
+    pub volume: Option<(f32, f32)>,
 }
 
 /// Duraciones rápidas del temporizador, las mismas del menú.
@@ -124,8 +126,6 @@ const TAB_ICON_W: f32 = 38.0;
 pub const CONTENT_Y: f32 = 58.0;
 /// Separación lógica entre elementos.
 const GAP: f32 = 8.0;
-/// Línea del nivel de volumen, pegada al borde superior de la isla.
-const VOLUME_Y: f32 = 5.0;
 
 /// Música sin nada sonando: aviso de qué hacer y una fila de atajos.
 const EMPTY_TILES_Y: f32 = CONTENT_Y + 64.0;
@@ -722,6 +722,11 @@ pub fn draw(
         return c.labels;
     }
 
+    // El volumen toma el lugar de la cabecera mientras cambia. En Compartir no: ahí la rueda no
+    // lo mueve y la cabecera tiene su interruptor.
+    let volume = view.volume.filter(|_| layout.page != Page::Share);
+    c.alpha = alpha * (1.0 - volume.map_or(0.0, |(_, shown)| shown));
+
     // Control segmentado: la pestaña activa con relleno y su nombre. En la burbuja son las
     // páginas de abajo, sin fondo, y arriba va el nombre de la página.
     let bubble = bubble();
@@ -795,13 +800,23 @@ pub fn draw(
                     c.chevron([170, 170, 178], x + w - 14.0, y + h / 2.0, false);
                 }
             }
+            c.alpha = alpha;
             if layout.empty_music {
                 draw_empty_music(&mut c, view, accent, hovered);
             }
         }
         Page::Share => draw_share(&mut c, view, accent, hovered),
-        Page::Timer => draw_timer(&mut c, view, accent, hovered),
+        Page::Timer => {
+            c.alpha = alpha;
+            draw_timer(&mut c, view, accent, hovered);
+        }
     }
+    if let Some((level, shown)) = volume {
+        c.alpha = alpha * shown;
+        draw_volume(&mut c, volume_rect(layout, height), level, accent);
+    }
+    // Lo que quedó transparente debajo del volumen no gasta un lugar entre los textos.
+    c.labels.retain(|label| label.alpha > 0.0);
     c.labels
 }
 
@@ -1238,32 +1253,39 @@ fn draw_timer(c: &mut Canvas, view: &View, accent: [u8; 3], hovered: Option<Hit>
     }
 }
 
-/// Nivel de volumen en una línea fina junto al borde superior de la isla, mientras se cambia.
-pub fn draw_volume(
-    pixmap: &mut Pixmap,
-    bounds: (f32, f32, f32, f32, f32),
-    scale: f32,
-    alpha: f32,
-    level: f32,
-    color: crate::settings::IslandColor,
-) {
-    let (left, top, width, _, _) = bounds;
-    let mut canvas = Canvas {
-        pixmap,
-        left,
-        top,
-        scale,
-        alpha,
-        labels: Vec::new(),
-    };
-    let pad = 24.0;
-    let w = width / scale - 2.0 * pad;
-    canvas.fill(WHITE, 55.0, [pad, VOLUME_Y, w, 3.0], 1.5);
-    canvas.fill(
-        color.light(),
-        255.0,
-        [pad, VOLUME_Y, w * level.clamp(0.0, 1.0), 3.0],
-        1.5,
+/// Lugar del nivel de volumen: la fila de las pestañas, sin tapar los indicadores.
+fn volume_rect(layout: &Layout, height: f32) -> [f32; 4] {
+    if bubble() {
+        let y = height - PAGER_BOTTOM - PAGER_H;
+        [EDGE, y, width() - 2.0 * EDGE - layout.indicators_w, PAGER_H]
+    } else {
+        [EDGE, TAB_Y, header_right(layout) - EDGE, TAB_H]
+    }
+}
+
+/// Nivel de volumen: parlante, barra gruesa y porcentaje, en una píldora.
+fn draw_volume(c: &mut Canvas, rect: [f32; 4], level: f32, accent: [u8; 3]) {
+    const BAR_H: f32 = 8.0;
+    let level = level.clamp(0.0, 1.0);
+    let [x, y, w, h] = rect;
+    let cy = y + h / 2.0;
+    c.fill(WHITE, 16.0, rect, 12.0);
+    let paint = c.paint(WHITE, 235.0);
+    let (icon_x, icon_y) = (c.left + (x + 18.0) * c.scale, c.top + cy * c.scale);
+    island::draw_volume_icon(c.pixmap, &paint, icon_x, icon_y, c.scale * 1.3, level > 0.0);
+    let (bar_x, bar_w) = (x + 38.0, w - 38.0 - 52.0);
+    let bar_y = cy - BAR_H / 2.0;
+    c.fill(WHITE, 44.0, [bar_x, bar_y, bar_w, BAR_H], BAR_H / 2.0);
+    if level > 0.0 {
+        // Nunca más corta que su propia punta redonda.
+        let filled = (bar_w * level).max(BAR_H);
+        c.fill(accent, 255.0, [bar_x, bar_y, filled, BAR_H], BAR_H / 2.0);
+    }
+    c.label_centered(
+        format!("{:.0} %", level * 100.0),
+        [x + w - 50.0, cy - 9.0, 46.0, 18.0],
+        LabelStyle::Strong,
+        1.0,
     );
 }
 
@@ -1384,24 +1406,38 @@ mod tests {
     }
 
     #[test]
-    fn el_volumen_se_ve_arriba() {
-        let mut image = Pixmap::new(1100, 400).unwrap();
-        let bounds = (0.0, 0.0, ISLAND_W, SHARE_HEIGHT, 24.0);
-        draw_volume(
-            &mut image,
-            bounds,
-            1.0,
-            1.0,
-            0.5,
-            crate::settings::IslandColor::default(),
-        );
-        let y = (VOLUME_Y + 1.5) as u32;
-        assert_eq!(image.pixel(30, y).unwrap().alpha(), 255);
-        assert_eq!(
-            image.pixel((ISLAND_W - 30.0) as u32, y).unwrap().alpha(),
-            55
-        );
-        assert_eq!(image.pixel(10, y).unwrap().alpha(), 0);
+    fn el_volumen_ocupa_la_cabecera_mientras_cambia() {
+        let share = ShareState::default();
+        let mut view = View {
+            layout: Layout {
+                output: true,
+                indicators_w: 56.0,
+                ..Layout::default()
+            },
+            output: "Audífonos",
+            share: &share,
+            timer: None,
+            water: String::new(),
+            custom_minutes: 20,
+            volume: Some((0.5, 1.0)),
+        };
+        let shown = texts(&view);
+        assert!(shown.contains(&"50 %".to_string()), "{shown:?}");
+        assert!(!shown.contains(&"Música".to_string()), "{shown:?}");
+        assert!(!shown.contains(&"Audífonos".to_string()), "{shown:?}");
+
+        // La barra cabe en la fila de las pestañas, es gruesa y no llega a los indicadores.
+        let [x, y, w, h] = volume_rect(&view.layout, island::EXPANDED_COMPACT.1);
+        assert!(y + h <= CONTENT_Y && h >= 28.0);
+        assert!(x + w <= ISLAND_W - EDGE - 56.0);
+
+        view.volume = None;
+        assert!(texts(&view).contains(&"Música".to_string()));
+
+        // En Compartir la cabecera queda como está.
+        view.layout.page = Page::Share;
+        view.volume = Some((0.5, 1.0));
+        assert!(texts(&view).contains(&"Compartir".to_string()));
     }
 
     fn texts(view: &View) -> Vec<String> {
@@ -1454,6 +1490,7 @@ mod tests {
             timer: None,
             water: String::new(),
             custom_minutes: 20,
+            volume: None,
         };
         let texts = texts(&view);
         for text in [
@@ -1493,6 +1530,7 @@ mod tests {
             timer: None,
             water: String::new(),
             custom_minutes: 20,
+            volume: None,
         };
         let shown = texts(&view);
         assert!(shown.iter().any(|t| t == "Enviando 3 archivos a Portátil"));
@@ -1537,6 +1575,7 @@ mod tests {
             timer: None,
             water: "750 de 2000 ml".into(),
             custom_minutes: 20,
+            volume: None,
         };
         let shown = texts(&view);
         for text in ["Nada sonando", "Temporizador", "Agua", "750 de 2000 ml"] {
@@ -1557,6 +1596,7 @@ mod tests {
             timer: None,
             water: String::new(),
             custom_minutes: 20,
+            volume: None,
         };
         let shown = texts(&view);
         for text in ["5 min", "60 min", "Otra · 20 min", "Cronómetro", "Pomodoro"] {
