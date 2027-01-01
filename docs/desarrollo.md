@@ -49,6 +49,8 @@ El instalador no pide permisos de administrador: instala en `%LOCALAPPDATA%\Prog
 
 Conserva el AppId de Notch Isla, así actualiza encima de ella: la cierra si está abierta, borra su carpeta y sus accesos directos y quita su valor de inicio. Los ajustes y datos los migra la app al abrirse (`src/migration.rs`).
 
+Al abrirlo a mano no se ve el asistente de Inno Setup sino la ventana de la app (`src/setup_ui.rs`): el instalador extrae `nocho.exe` en su carpeta temporal, lo abre con `--instalador`, lee lo elegido e instala con su asistente invisible detrás. La ventana no instala ni ejecuta nada. Con `/CLASICO`, `/DIR="..."` (para instalar en otra carpeta), un lector de pantalla activo o si la ventana no llega a abrirse, aparece el asistente normal.
+
 ## Ícono
 
 El ícono (`assets/nocho.ico`) sale del logo `assets/nocho.png` (fondo transparente) y se incrusta en el `.exe` al compilar (`build.rs` + `app.rc`). El instalador usa el mismo archivo. Para regenerarlo después de cambiar el logo:
@@ -71,7 +73,7 @@ Hasta la 0.8 la app se llamaba Notch Isla y usaba `Software\NotchIsla`, el valor
 
 Al minuto de abrirse y luego cada 6 horas, la app consulta el último release en GitHub. Si está instalada, descarga `nocho-setup-x.y.z.exe` en segundo plano y lo verifica contra el tamaño y el SHA-256 que publica GitHub. Al pulsar **Instalar** vuelve a consultar el último release (por si salió otro), anota la versión que instala y lanza una copia temporal de sí misma como ayudante, que corre el instalador en silencio y vuelve a abrir la isla aunque la instalación falle. Al abrirse, la isla avisa si se actualizó.
 
-Cada release publica además una copia del instalador llamada `notch-isla-setup-x.y.z.exe`: es el nombre que buscan Notch Isla 0.3.1 a 0.8 para actualizarse solas. Las rutas viejas del repositorio (`gportal21/notch-isla` y `UtilityForCoders/notch-isla`) redirigen a `UtilityForCoders/Nocho`, así que no hay que volver a crear un repositorio con esos nombres.
+Cada release publica además una copia del instalador llamada `notch-isla-setup-x.y.z.exe`: es el nombre que buscan Notch Isla 0.3.1 a 0.8 para actualizarse solas. Las rutas viejas del repositorio (`gportal21/notch-isla`, `UtilityForCoders/notch-isla` y `UtilityForCoders/Nocho`) redirigen a `UtilityByCoders/Nocho`, así que no hay que volver a crear un repositorio con esos nombres. El actualizador compara el nombre de la organización: las versiones 0.10.1 a 0.13.3 buscan `UtilityForCoders` y ya no se actualizan solas. Las anteriores usan la API de GitHub, que sí sigue la redirección.
 
 ## Cómo está hecha
 

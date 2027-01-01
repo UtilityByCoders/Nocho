@@ -9,8 +9,8 @@
 //! falta para el próximo verso.
 //!
 //! Es una ventana aparte y layered: solo recibe clics donde está pintada la píldora. Debajo
-//! de ella la isla escondida es apenas una línea, así que un clic en la píldora le avisa a la
-//! isla (`WM_PROJECTOR_CLICK`) para que se abra, igual que un clic en la línea.
+//! de ella la isla escondida es apenas una línea, así que al apretar sobre la píldora le avisa
+//! a la isla (`WM_PROJECTOR_PRESS`): arrastrar la mueve y un clic la abre, como en la línea.
 
 use std::time::Instant;
 
@@ -238,6 +238,11 @@ impl Projector {
                 frames_drawn: 0,
             })
         }
+    }
+
+    #[cfg(test)]
+    pub fn window(&self) -> HWND {
+        self.hwnd
     }
 
     /// Cuánto se ve (0 = escondido, 1 = a la vista).
@@ -504,17 +509,23 @@ impl Projector {
         } else {
             16.0 * s
         };
-        let translucent = frame.translucent && !style.opaque();
         let window_x = frame.cx - self.surface.width as i32 / 2;
 
-        let translucent = if translucent {
+        let translucent = if frame.translucent {
             self.backdrop.get_or_create().is_some_and(|backdrop| {
                 backdrop.show(
                     self.hwnd,
                     (window_x, frame.top, self.surface.width, self.surface.height),
-                    // Las esquinas de arriba del desenfoque quedan por encima de la pantalla:
-                    // la píldora va pegada al borde con esas esquinas rectas.
-                    (x, y - r, w, h + r, r),
+                    // La de la tarjeta cuelga del borde con las esquinas de arriba rectas, como
+                    // la del notch; la de la burbuja flota entera.
+                    crate::island::blur_clip(
+                        (x, y, w, h, r),
+                        if style == IslandStyle::Bubble {
+                            IslandStyle::Bubble
+                        } else {
+                            IslandStyle::Notch
+                        },
+                    ),
                     (self.blur_radius as f32 * s).round() as u32,
                     self.presence.value,
                 )
@@ -606,7 +617,7 @@ impl Projector {
         };
         let body = frame.color.body();
         let [r8, g8, b8] = body;
-        paint.set_color_rgba8(r8, g8, b8, if translucent { 140 } else { 255 });
+        paint.set_color_rgba8(r8, g8, b8, crate::island::body_alpha(translucent));
         // La burbuja flota; el notch se funde con el borde con sus orejas, y la tarjeta cuelga
         // recta de la línea del avance, que ocupa todo su ancho.
         let shape = match style {
@@ -617,7 +628,8 @@ impl Projector {
         if let Some(path) = &shape {
             pixmap.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
         }
-        if style == IslandStyle::Bubble || translucent {
+        // El notch no lleva contorno: cortaría sus orejas.
+        if style == IslandStyle::Bubble || (translucent && style != IslandStyle::Notch) {
             paint.set_color_rgba8(255, 255, 255, 30);
             let border = if style == IslandStyle::Bubble {
                 rounded_rect_path(x + 0.5, y + 0.5, w - 1.0, h - 1.0, r - 0.5)
@@ -1029,9 +1041,9 @@ fn verse_format(dwrite: &IDWriteFactory, scale: f32) -> Result<IDWriteTextFormat
     Ok(format)
 }
 
-/// La ventana no recibe el mouse ni el teclado: todo va a `DefWindowProcW`.
-/// Clic en la píldora: se avisa a la isla guardada con `Projector::send_clicks_to`.
-pub const WM_PROJECTOR_CLICK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 22;
+/// Se apretó el botón sobre la píldora: la isla guardada con `Projector::send_clicks_to` toma
+/// el mouse, y desde ahí lo trata como en la línea (arrastrar la mueve, soltar la abre).
+pub const WM_PROJECTOR_PRESS: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 22;
 
 extern "system" fn projector_proc(
     hwnd: HWND,
@@ -1041,17 +1053,18 @@ extern "system" fn projector_proc(
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, PostMessageW, GWLP_USERDATA, WM_LBUTTONUP,
+        GetWindowLongPtrW, SendMessageW, GWLP_USERDATA, WM_LBUTTONDOWN,
     };
-    if msg == WM_LBUTTONUP {
+    if msg == WM_LBUTTONDOWN {
         let island = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
         if island != 0 {
             unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(island as *mut core::ffi::c_void)),
-                    WM_PROJECTOR_CLICK,
-                    WPARAM(0),
-                    LPARAM(0),
+                // Sin encolar: la isla captura el mouse antes de que pueda soltarse el botón.
+                SendMessageW(
+                    HWND(island as *mut core::ffi::c_void),
+                    WM_PROJECTOR_PRESS,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(0)),
                 );
             }
         }

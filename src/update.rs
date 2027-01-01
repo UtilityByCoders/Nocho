@@ -35,12 +35,12 @@ use crate::{autostart, settings};
 pub const WM_UPDATE: u32 = WM_APP + 4;
 
 /// Página de descarga, para la versión portable o si la descarga falló.
-pub const DOWNLOAD_URL: &str = "https://github.com/UtilityForCoders/Nocho/releases/latest";
+pub const DOWNLOAD_URL: &str = "https://github.com/UtilityByCoders/Nocho/releases/latest";
 
 const DOWNLOAD_HOST: &str = "github.com";
-const REPO_PATH: &str = "/UtilityForCoders/Nocho";
+const REPO_PATH: &str = "/UtilityByCoders/Nocho";
 /// `releases/latest` redirige aquí, seguido de la etiqueta del último release.
-const TAG_URL: &str = "https://github.com/UtilityForCoders/Nocho/releases/tag/";
+const TAG_URL: &str = "https://github.com/UtilityByCoders/Nocho/releases/tag/";
 
 /// Entrada del desinstalador que crea Inno Setup (el AppId de installer/nocho.iss + "_is1").
 const UNINSTALL_KEY: PCWSTR = w!(

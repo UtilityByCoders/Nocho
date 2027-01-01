@@ -358,7 +358,7 @@ impl TextRenderer {
         let signature = signature(areas, title, subtitle);
         let fade = areas.lyrics.as_ref().filter(|l| l.tall).map(|l| {
             let (top, bottom) = (l.cy - l.half_height, l.cy + l.half_height);
-            (top, bottom, self.scale)
+            (l.x, (top, bottom, self.scale))
         });
         if self.drawn == Some((signature, zone)) {
             self.blend_into(dib, width, zone, fade);
@@ -751,14 +751,14 @@ impl TextRenderer {
 
     /// Mezcla el texto dibujado en `zone` sobre el DIB: texto encima de lo que hay (ambos con
     /// alfa premultiplicado). Donde no hay texto (alfa 0) el DIB queda igual.
-    /// `fade` = (borde superior, borde inferior, escala) de los versos grandes, que se desvanecen
-    /// hacia los dos bordes. En esas filas no hay otros textos.
+    /// `fade` = (borde izquierdo, (borde superior, borde inferior, escala)) de los versos grandes,
+    /// que se desvanecen arriba y abajo. A su izquierda van los textos del reproductor, enteros.
     fn blend_into(
         &self,
         dib: &mut [u8],
         width: u32,
         (x0, y0, x1, y1): (u32, u32, u32, u32),
-        fade: Option<(f32, f32, f32)>,
+        fade: Option<(f32, (f32, f32, f32))>,
     ) {
         let Some(canvas) = &self.canvas else { return };
         let rect = WICRect {
@@ -781,17 +781,24 @@ impl TextRenderer {
             let src = std::slice::from_raw_parts(data, size as usize);
             let row_bytes = (x1 - x0) as usize * 4;
             let dib_stride = width as usize * 4;
+            // Primera columna de la zona que se desvanece.
+            let faded = fade.map_or(0, |(left, _)| {
+                (left.floor() as usize).saturating_sub(x0 as usize)
+            });
             for row in 0..(y1 - y0) as usize {
                 let s = &src[row * stride as usize..][..row_bytes];
                 let at = (y0 as usize + row) * dib_stride + x0 as usize * 4;
                 let d = &mut dib[at..at + row_bytes];
-                let strength = fade.map_or(256, |fade| tall_fade(y0 as f32 + row as f32, fade));
-                for (d, s) in d
+                let row_strength =
+                    fade.map_or(256, |(_, fade)| tall_fade(y0 as f32 + row as f32, fade));
+                for (i, (d, s)) in d
                     .as_chunks_mut::<4>()
                     .0
                     .iter_mut()
                     .zip(s.as_chunks::<4>().0)
+                    .enumerate()
                 {
+                    let strength = if i < faded { 256 } else { row_strength };
                     let a = s[3] as u32 * strength / 256;
                     if a == 0 {
                         continue;
@@ -1471,6 +1478,59 @@ mod tests {
         assert_eq!(tall_fade(180.0, column), 256);
         assert!(tall_fade(290.0, column) < 64);
         assert_eq!(tall_fade(300.0, column), 256);
+    }
+
+    /// Los versos grandes van al lado del reproductor: se desvanecen ellos, no lo de su izquierda.
+    #[test]
+    fn la_letra_grande_no_desvanece_el_reproductor() {
+        use crate::island::LyricsArea;
+        use windows::Win32::System::Com::{
+            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+        };
+
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+        let mut renderer = TextRenderer::new(1.0).unwrap();
+        let (width, height) = (240u32, 120u32);
+        let mut draw = |lyrics| {
+            let areas = LayoutAreas {
+                labels: Vec::new(),
+                // Contra el borde de abajo, donde la letra casi no se ve.
+                text: TextArea {
+                    x: 8.0,
+                    w: 90.0,
+                    cy: 96.0,
+                    alpha: 1.0,
+                },
+                time: None,
+                lyrics,
+                seek: None,
+            };
+            let mut dib = vec![0u8; (width * height * 4) as usize];
+            let zone = (4, 0, width, height);
+            renderer.draw(
+                &mut dib, width, height, zone, &areas, "Título", "Artista", 0.0,
+            );
+            dib.chunks_exact(width as usize * 4)
+                .flat_map(|row| row[..110 * 4].to_vec())
+                .collect::<Vec<_>>()
+        };
+        let alone = draw(None);
+        let beside = draw(Some(LyricsArea {
+            x: 120.0,
+            w: 110.0,
+            cy: 60.0,
+            half_height: 60.0,
+            lines: vec![(0, "Un verso".into())],
+            shift: 0.0,
+            sung: None,
+            status: None,
+            alpha: 1.0,
+            tall: true,
+        }));
+        assert!(alone.iter().any(|&c| c != 0));
+        assert!(alone == beside, "el título debe verse igual");
+        drop(renderer);
+        unsafe { CoUninitialize() };
     }
 
     #[test]
