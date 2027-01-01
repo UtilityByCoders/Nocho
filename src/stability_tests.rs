@@ -35,6 +35,8 @@ fn isla_con_desenfoque_sigue_ocultandose_y_recibiendo_clics() {
         )
         .unwrap();
         let mut settings = Settings::load();
+        // No depende del diseño elegido en el equipo: en Portada la letra sí ensancha la isla.
+        settings.island_style = settings::IslandStyle::Card;
         settings.high_refresh = true;
         settings.translucent = true;
         settings.hide_fullscreen = false;
@@ -715,6 +717,27 @@ fn isla_entra_y_sale_de_pantalla_completa(abierta: bool, fijada: bool) {
         pump(Duration::from_millis(800));
         let before = visible_windows();
         eprintln!("con letra: {before:?}");
+
+        if !abierta && !fijada {
+            // Apretar sobre la letra toma la isla para arrastrarla, como sobre la línea.
+            let mut letter = None;
+            with_app(|app| letter = app.projector.as_ref().map(|p| p.window()));
+            windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+                letter.expect("letra proyectada"),
+                windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN,
+                None,
+                None,
+            );
+            with_app(|app| {
+                assert!(
+                    app.drag_island.is_some(),
+                    "la letra debe iniciar el arrastre"
+                );
+                assert!(app.idle_hidden, "apretar todavía no abre la isla");
+                app.drag_island = None;
+                let _ = ReleaseCapture();
+            });
+        }
 
         // La app en primer plano pasa a pantalla completa (como lo detecta el sondeo).
         with_app(|app| app.set_fullscreen(true));
