@@ -2877,38 +2877,47 @@ impl App {
             None => self.surface.full(),
         };
         self.surface.clear(dirty);
-        let blur_active = if self.settings.translucent
-            && !self.settings.island_style.opaque()
-            && !self.hidden_by_fullscreen()
-            && self.presence.value > 0.01
-        {
-            let (x, y, w, h, r) = island::backdrop_geometry(
+        // La píldora de la letra tapa lo que queda en el borde: ahí solo queda la zona del mouse.
+        let ghost = strip && self.projector.as_ref().is_some_and(Projector::covers);
+        // Mientras la isla se ve (también al entrar y salir) el desenfoque es suyo; en reposo
+        // pasa a la píldora del notch y de la burbuja. La línea de la tarjeta no lleva.
+        let island_shown = self.presence.value > 0.01;
+        let blurred = if !self.settings.translucent || self.hidden_by_fullscreen() {
+            None
+        } else if island_shown {
+            Some(island::backdrop_geometry(
                 sw as f32,
                 sh as f32,
                 self.scale,
                 self.spring.value,
                 self.presence.value,
                 shape,
-            );
+            ))
+        } else if strip && !ghost {
+            island::rest_pill_geometry(sw as f32, self.scale)
+        } else {
+            None
+        };
+        let blur_active = if let Some(outline) = blurred {
             self.backdrop.get_or_create().is_some_and(|backdrop| {
                 backdrop.show(
                     self.hwnd,
                     (self.pos.x, self.pos.y, sw, sh),
-                    (x, y, w, h, r),
+                    island::blur_clip(outline, self.settings.island_style),
                     (self.settings.blur_radius as f32 * self.scale).round() as u32,
                     // Opaco como el contenido: la isla entra y sale deslizándose.
                     1.0,
                 )
             })
-        } else if !self.settings.translucent || self.settings.island_style.opaque() {
-            self.backdrop.clear();
-            false
         } else {
-            if let Some(backdrop) = self.backdrop.as_mut() {
+            if !self.settings.translucent {
+                self.backdrop.clear();
+            } else if let Some(backdrop) = self.backdrop.as_mut() {
                 backdrop.hide();
             }
             false
         };
+        let pill_blur = blur_active && !island_shown;
         let mut areas = island::draw(
             &mut self.surface.pixmap,
             self.scale,
@@ -3001,8 +3010,6 @@ impl App {
         // Solo se repinta si la letra se ve.
         let lyric_painting = lyric_painting && lyrics_area.is_some();
         let mut edge_ms = None;
-        // La píldora de la letra tapa lo que queda en el borde: ahí solo queda la zona del mouse.
-        let ghost = strip && self.projector.as_ref().is_some_and(Projector::covers);
         if let (true, Some(m)) = (strip, self.media.as_ref()) {
             let accent = m.cover.as_ref().map_or([255, 255, 255], |c| c.accent);
             let progress = m.timeline.map(|t| t.progress(m.playing));
@@ -3015,6 +3022,7 @@ impl App {
                 m.cover.as_ref().map(|c| c.image.as_ref()),
                 m.playing,
                 ghost,
+                pill_blur,
                 self.settings.island_color,
             );
             // Se redibuja solo cuando la línea crece un píxel (en pausa, nunca).
@@ -3034,6 +3042,7 @@ impl App {
                 None,
                 false,
                 ghost,
+                pill_blur,
                 self.settings.island_color,
             );
         }
@@ -4675,10 +4684,12 @@ mod tests {
                 settings.translucent = true;
             }
             // `NOCHO_PREVIEW_REST`: la isla en reposo, sonando y con la letra en el borde.
+            // Con el valor `pildora`, sin la letra: se ve la píldora de reposo.
             let rest = std::env::var_os("NOCHO_PREVIEW_REST").is_some();
             if rest {
                 settings.pinned_expanded = false;
-                settings.lyrics_projector = true;
+                settings.lyrics_projector =
+                    std::env::var("NOCHO_PREVIEW_REST").is_ok_and(|value| value != "pildora");
             }
             let mut app = App::new(hwnd, monitors::find(""), settings).unwrap();
             app.tray.remove();
@@ -5665,7 +5676,7 @@ mod tests {
                         sung: Some(12.0),
                         status: None,
                     }),
-                    style.tinted(),
+                    true,
                     color,
                     case.page,
                 )
@@ -5726,6 +5737,7 @@ mod tests {
                 Some(&cover),
                 true,
                 false,
+                true,
                 color,
             );
             surface.copy_to_dib();
@@ -5743,6 +5755,7 @@ mod tests {
                 Some(&cover),
                 false,
                 false,
+                false,
                 color,
             );
             surface.copy_to_dib();
@@ -5756,6 +5769,7 @@ mod tests {
                 [128, 132, 142],
                 true,
                 None,
+                false,
                 false,
                 false,
                 color,

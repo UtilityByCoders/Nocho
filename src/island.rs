@@ -273,7 +273,7 @@ struct Player {
     lyrics: (f32, f32, f32),
     /// Una línea fina separa la letra de los controles.
     divider: bool,
-    /// Se ven las barras de audio, el ícono de la app y el ícono de la app.
+    /// Se ven las barras de audio y el ícono de la app.
     bars: bool,
     badge: bool,
     /// Dónde va el botón de letra (x, centro vertical), si no es en la fila de los controles.
@@ -413,6 +413,7 @@ fn rest_pill(max_w: f32, scale: f32) -> (f32, f32, f32, f32, f32) {
 /// (quietas: en reposo no se anima nada, para no gastar).
 /// `ghost`: la píldora de la letra la tapa; se dibuja casi transparente, solo para que siga
 /// recibiendo el mouse (la letra deja pasar los clics).
+/// `translucent`: la píldora tiene el desenfoque detrás.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_edge_strip(
     pixmap: &mut Pixmap,
@@ -423,6 +424,7 @@ pub fn draw_edge_strip(
     cover: Option<&Pixmap>,
     playing: bool,
     ghost: bool,
+    translucent: bool,
     color: crate::settings::IslandColor,
 ) {
     if ghost {
@@ -440,7 +442,15 @@ pub fn draw_edge_strip(
     }
     if rest_style() != IslandStyle::Card {
         draw_rest_pill(
-            pixmap, scale, progress, accent, update, cover, playing, color,
+            pixmap,
+            scale,
+            progress,
+            accent,
+            update,
+            cover,
+            playing,
+            translucent,
+            color,
         );
         return;
     }
@@ -484,6 +494,15 @@ pub fn draw_edge_strip(
     }
 }
 
+/// Opacidad del color de la isla: con el desenfoque detrás deja verlo.
+pub(crate) fn body_alpha(translucent: bool) -> u8 {
+    if translucent {
+        140
+    } else {
+        255
+    }
+}
+
 /// Píldora de reposo del notch y la burbuja: carátula a la izquierda, avance en el medio y
 /// barras a la derecha. Sin música, solo la forma con una línea tenue.
 #[allow(clippy::too_many_arguments)]
@@ -495,6 +514,7 @@ fn draw_rest_pill(
     update: bool,
     cover: Option<&Pixmap>,
     playing: bool,
+    translucent: bool,
     color: crate::settings::IslandColor,
 ) {
     let s = scale;
@@ -504,7 +524,7 @@ fn draw_rest_pill(
         ..Default::default()
     };
     let [r_color, g_color, b_color] = color.body();
-    paint.set_color_rgba8(r_color, g_color, b_color, 255);
+    paint.set_color_rgba8(r_color, g_color, b_color, body_alpha(translucent));
     let shape = if style() == IslandStyle::Notch {
         notch_path(x, y, w, h, r, NOTCH_EAR.0 * s)
     } else {
@@ -1198,7 +1218,7 @@ fn geometry(max_w: f32, max_h: f32, scale: f32, p: f32, presence: f32, shape: Sh
     }
 }
 
-/// Contorno exacto para recortar el fondo compuesto, sin incluir controles ni márgenes.
+/// Contorno exacto de la isla, sin incluir controles ni márgenes.
 pub fn backdrop_geometry(
     max_w: f32,
     max_h: f32,
@@ -1209,6 +1229,26 @@ pub fn backdrop_geometry(
 ) -> (f32, f32, f32, f32, f32) {
     let g = geometry(max_w, max_h, scale, p, presence, shape);
     (g.x0, g.y0, g.w, g.h, g.r)
+}
+
+/// Recorte del desenfoque para la forma (x, y, ancho, alto, radio): el notch va recto contra el
+/// borde, así que las esquinas de arriba del recorte quedan por encima de la pantalla.
+/// Sus orejas quedan fuera: miden pocos píxeles y solo llevan el tinte.
+pub fn blur_clip(
+    (x, y, w, h, r): (f32, f32, f32, f32, f32),
+    style: IslandStyle,
+) -> (f32, f32, f32, f32, f32) {
+    if style == IslandStyle::Notch {
+        (x, y - r, w, h + r, r)
+    } else {
+        (x, y, w, h, r)
+    }
+}
+
+/// Forma de la píldora de reposo, para desenfocar lo que tiene detrás; `None` si en reposo solo
+/// queda la línea del borde.
+pub fn rest_pill_geometry(max_w: f32, scale: f32) -> Option<(f32, f32, f32, f32, f32)> {
+    (rest_style() != IslandStyle::Card).then(|| rest_pill(max_w, scale))
 }
 
 /// Tamaño lógico de la isla expandida (ancho, alto) según la página y el aviso.
@@ -1522,13 +1562,9 @@ pub fn draw(
 
     let style = style();
     let tinted = tinted_player(shape);
-    // Todos los diseños llevan el color elegido; solo la tarjeta deja ver lo de atrás.
+    // Todos los diseños llevan el color elegido y, con el desenfoque, dejan ver lo de atrás.
     let [r, g_color, b] = color.body();
-    let alpha = if translucent && !style.opaque() {
-        140
-    } else {
-        255
-    };
+    let alpha = body_alpha(translucent);
     paint.set_color_rgba8(r, g_color, b, alpha);
     if style == IslandStyle::Notch {
         // Las orejas crecen al abrirse, con la forma.

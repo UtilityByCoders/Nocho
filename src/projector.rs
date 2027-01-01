@@ -504,17 +504,23 @@ impl Projector {
         } else {
             16.0 * s
         };
-        let translucent = frame.translucent && !style.opaque();
         let window_x = frame.cx - self.surface.width as i32 / 2;
 
-        let translucent = if translucent {
+        let translucent = if frame.translucent {
             self.backdrop.get_or_create().is_some_and(|backdrop| {
                 backdrop.show(
                     self.hwnd,
                     (window_x, frame.top, self.surface.width, self.surface.height),
-                    // Las esquinas de arriba del desenfoque quedan por encima de la pantalla:
-                    // la píldora va pegada al borde con esas esquinas rectas.
-                    (x, y - r, w, h + r, r),
+                    // La de la tarjeta cuelga del borde con las esquinas de arriba rectas, como
+                    // la del notch; la de la burbuja flota entera.
+                    crate::island::blur_clip(
+                        (x, y, w, h, r),
+                        if style == IslandStyle::Bubble {
+                            IslandStyle::Bubble
+                        } else {
+                            IslandStyle::Notch
+                        },
+                    ),
                     (self.blur_radius as f32 * s).round() as u32,
                     self.presence.value,
                 )
@@ -606,7 +612,7 @@ impl Projector {
         };
         let body = frame.color.body();
         let [r8, g8, b8] = body;
-        paint.set_color_rgba8(r8, g8, b8, if translucent { 140 } else { 255 });
+        paint.set_color_rgba8(r8, g8, b8, crate::island::body_alpha(translucent));
         // La burbuja flota; el notch se funde con el borde con sus orejas, y la tarjeta cuelga
         // recta de la línea del avance, que ocupa todo su ancho.
         let shape = match style {
@@ -617,7 +623,8 @@ impl Projector {
         if let Some(path) = &shape {
             pixmap.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
         }
-        if style == IslandStyle::Bubble || translucent {
+        // El notch no lleva contorno: cortaría sus orejas.
+        if style == IslandStyle::Bubble || (translucent && style != IslandStyle::Notch) {
             paint.set_color_rgba8(255, 255, 255, 30);
             let border = if style == IslandStyle::Bubble {
                 rounded_rect_path(x + 0.5, y + 0.5, w - 1.0, h - 1.0, r - 0.5)
