@@ -35,6 +35,8 @@ fn isla_con_desenfoque_sigue_ocultandose_y_recibiendo_clics() {
         )
         .unwrap();
         let mut settings = Settings::load();
+        // No depende del diseño elegido en el equipo: en Portada la letra sí ensancha la isla.
+        settings.island_style = settings::IslandStyle::Card;
         settings.high_refresh = true;
         settings.translucent = true;
         settings.hide_fullscreen = false;
