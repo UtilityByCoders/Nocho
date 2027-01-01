@@ -29,7 +29,7 @@ Lo que la app escribe en tu PC:
 
 Si la app se cierra por un error, anota la causa en `%LOCALAPPDATA%\Nocho\fallo.log`; ese archivo no se envía a ningún lado. Al desinstalar no se borran `%LOCALAPPDATA%\Nocho` ni `HKEY_CURRENT_USER\Software\Nocho`: puedes eliminarlos a mano.
 
-Preguntas: abre un *issue* en https://github.com/UtilityForCoders/Nocho/issues
+Preguntas: abre un *issue* en https://github.com/UtilityByCoders/Nocho/issues
 
 ## English
 
@@ -58,4 +58,4 @@ What the app writes to your PC:
 
 If the app closes because of an error, it writes the cause to `%LOCALAPPDATA%\Nocho\fallo.log`; that file is not sent anywhere. Uninstalling does not delete `%LOCALAPPDATA%\Nocho` or `HKEY_CURRENT_USER\Software\Nocho`: you can remove them by hand.
 
-Questions: open an issue at https://github.com/UtilityForCoders/Nocho/issues
+Questions: open an issue at https://github.com/UtilityByCoders/Nocho/issues

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/UtilityForCoders/Nocho/releases/latest"><b>Descargar para Windows</b></a>
+  <a href="https://github.com/UtilityByCoders/Nocho/releases/latest"><b>Descargar para Windows</b></a>
   ·
   <a href="#qué-puedes-hacer">Qué puedes hacer</a>
   ·
@@ -26,7 +26,7 @@ Es liviana: en reposo no usa CPU y solo se anima mientras la estás usando.
 
 ## Instalar
 
-1. Descarga **`nocho-setup-x.y.z.exe`** desde la [última versión](https://github.com/UtilityForCoders/Nocho/releases/latest).
+1. Descarga **`nocho-setup-x.y.z.exe`** desde la [última versión](https://github.com/UtilityByCoders/Nocho/releases/latest).
 2. Ábrelo. No pide permisos de administrador.
 3. Listo: la línea aparece arriba al centro. Si marcaste **Iniciar con Windows**, estará ahí cada vez que prendas el PC.
 
