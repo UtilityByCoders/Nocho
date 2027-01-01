@@ -922,6 +922,8 @@ pub struct Controls {
     pub tones: Option<[[u8; 3]; 2]>,
     /// Nivel de la barra de volumen, si el diseño la muestra.
     pub volume: f32,
+    /// Cuánto se resalta esa barra (0 a 1): se engrosa mientras se cambia el volumen.
+    pub volume_active: f32,
     /// Fracción reproducida, o `None` si la app no informa el avance (no se dibuja la barra).
     pub progress: Option<f32>,
     /// (posición de la app mostrada, cantidad de apps con música): con 2 o más se dibujan
@@ -1708,7 +1710,7 @@ pub fn draw(
             }
         }
         if let Some(volume) = player.volume {
-            draw_volume_bar(pixmap, &g, volume, c.volume, color);
+            draw_volume_bar(pixmap, &g, volume, (c.volume, c.volume_active), color);
         }
         if let Some(progress) = c.progress {
             draw_progress(pixmap, &g, c.seek_hover.is_some(), progress, color);
@@ -2427,13 +2429,13 @@ fn draw_volume_bar(
     pixmap: &mut Pixmap,
     g: &Geometry,
     (x, cy, w): (f32, f32, f32),
-    level: f32,
+    (level, active): (f32, f32),
     color: crate::settings::IslandColor,
 ) {
     let s = g.scale;
     let alpha = g.fits(cy + 8.0);
     let (x, y, w) = (g.x0 + x * s, g.y0 + cy * s, w * s);
-    let h = 4.0 * s;
+    let h = (4.0 + 5.0 * active) * s;
     let mut paint = Paint {
         anti_alias: true,
         ..Default::default()
@@ -2446,13 +2448,20 @@ fn draw_volume_bar(
     if filled > 0.0 {
         fill_rounded_rect(pixmap, &paint, x, y - h / 2.0, filled.max(h), h, h / 2.0);
     }
-    paint.set_color_rgba8(255, 255, 255, (alpha * 150.0) as u8);
+    paint.set_color_rgba8(255, 255, 255, (alpha * (150.0 + 90.0 * active)) as u8);
     draw_volume_icon(pixmap, &paint, x - 15.0 * s, y, s, false);
     draw_volume_icon(pixmap, &paint, x + w + 12.0 * s, y, s, true);
 }
 
 /// Parlante de unos 7 px lógicos de alto, con ondas si `waves`.
-fn draw_volume_icon(pixmap: &mut Pixmap, paint: &Paint, cx: f32, cy: f32, s: f32, waves: bool) {
+pub(crate) fn draw_volume_icon(
+    pixmap: &mut Pixmap,
+    paint: &Paint,
+    cx: f32,
+    cy: f32,
+    s: f32,
+    waves: bool,
+) {
     let mut pb = PathBuilder::new();
     pb.move_to(cx - 4.0 * s, cy - 1.5 * s);
     pb.line_to(cx - 2.0 * s, cy - 1.5 * s);
@@ -3019,6 +3028,7 @@ mod tests {
             accent: [200, 120, 60],
             tones: None,
             volume: 0.7,
+            volume_active: 0.0,
             progress: Some(0.4),
             sessions: (0, 1),
             cover_hovered: false,
